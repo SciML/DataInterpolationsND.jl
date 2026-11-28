@@ -5,24 +5,34 @@ function _interpolate!(
         idx::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, <:Integer},
         multi_point_index
-) where {N_in, N_out, ID <: LinearInterpolationDimension}
+    ) where {N_in, N_out, ID <: LinearInterpolationDimension}
     out = make_zero!!(out)
     any(>(1), derivative_orders) && return out
 
+    held = ntuple(i -> hold_edge(A.interp_dims[i], t[i]), N_in)
+    single = ntuple(i -> isone(length(A.interp_dims[i].t)), N_in)
+    any(i -> (held[i][2] || single[i]) && derivative_orders[i] > 0, 1:N_in) && return out
+    t_eval = ntuple(i -> held[i][1], N_in)
+
     tᵢ = ntuple(i -> A.interp_dims[i].t[idx[i]], N_in)
-    tᵢ₊₁ = ntuple(i -> A.interp_dims[i].t[idx[i] + 1], N_in)
+    tᵢ₊₁ = ntuple(i -> A.interp_dims[i].t[idx[i] + !single[i]], N_in)
 
     # Size of the (hyper)rectangle `t` is in
     t_vol = one(eltype(tᵢ))
-    for (t₁, t₂) in zip(tᵢ, tᵢ₊₁)
-        t_vol *= t₂ - t₁
+    for (t₁, t₂, s) in zip(tᵢ, tᵢ₊₁, single)
+        s || (t_vol *= t₂ - t₁)
     end
 
     # Loop over the corners of the (hyper)rectangle `t` is in
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
+        any(i -> single[i] && I[i], 1:N_in) && continue
         c = eltype(out)(inv(t_vol))
-        for (t_, right_point, d, t₁, t₂) in zip(t, I, derivative_orders, tᵢ, tᵢ₊₁)
-            c *= if right_point
+        for (t_, right_point, d, t₁, t₂, s) in zip(
+                t_eval, I, derivative_orders, tᵢ, tᵢ₊₁, single
+            )
+            c *= if s
+                one(t_)
+            elseif right_point
                 iszero(d) ? t_ - t₁ : one(t_)
             else
                 iszero(d) ? t₂ - t_ : -one(t_)
@@ -45,20 +55,36 @@ function _interpolate!(
         idx::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, <:Integer},
         multi_point_index
-) where {N_in, N_out, ID <: ConstantInterpolationDimension}
+    ) where {N_in, N_out, ID <: ConstantInterpolationDimension}
     if any(>(0), derivative_orders)
-        return if any(i -> !isempty(searchsorted(A.interp_dims[i].t, t[i])), 1:N_in)
+        if any(
+                i -> derivative_orders[i] > 0 &&
+                    (
+                    isone(length(A.interp_dims[i].t)) ||
+                        extrapolation_boundary(A.interp_dims[i], t[i])[3]
+                ),
+                1:N_in
+            )
+            return make_zero!!(out)
+        end
+        return if any(
+                i -> !isone(length(A.interp_dims[i].t)) &&
+                    !isempty(searchsorted(A.interp_dims[i].t, search_value(t[i]))),
+                1:N_in
+            )
             typed_nan(out)
         else
-            out
+            make_zero!!(out)
         end
     end
-    idx = ntuple(
-        i -> t[i] >= A.interp_dims[i].t[end] ? length(A.interp_dims[i].t) : idx[i], N_in)
+    # Use a new variable to avoid shadowing/capturing idx in the ntuple closure
+    idx_adjusted = ntuple(N_in) do i
+        search_value(t[i]) >= A.interp_dims[i].t[end] ? length(A.interp_dims[i].t) : idx[i]
+    end
     if iszero(N_out)
-        out = A.u[idx...]
+        out = A.u[idx_adjusted...]
     else
-        out .= A.u[idx...]
+        out .= view(A.u, idx_adjusted..., ..)
     end
     return out
 end
@@ -71,7 +97,7 @@ function _interpolate!(
         idx::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, <:Integer},
         multi_point_index
-) where {N_in, N_out, ID <: BSplineInterpolationDimension}
+    ) where {N_in, N_out, ID <: BSplineInterpolationDimension}
     (; interp_dims) = A
 
     out = make_zero!!(out)
@@ -81,9 +107,10 @@ function _interpolate!(
     )
 
     for I in CartesianIndices(ntuple(dim_in -> 1:(degrees[dim_in] + 1), N_in))
-        B_product = prod(dim_in -> basis_function_vals[dim_in][I[dim_in]], 1:N_in)
+        B_product = prod(ntuple(dim_in -> basis_function_vals[dim_in][I[dim_in]], Val(N_in)))
         cp_index = ntuple(
-            dim_in -> idx[dim_in] + I[dim_in] - degrees[dim_in] - 1, N_in)
+            dim_in -> idx[dim_in] + I[dim_in] - degrees[dim_in] - 1, N_in
+        )
         if iszero(N_out)
             out += B_product * A.u[cp_index...]
         else
@@ -102,7 +129,7 @@ function _interpolate!(
         idx::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, <:Integer},
         multi_point_index
-) where {N_in, N_out, ID <: BSplineInterpolationDimension}
+    ) where {N_in, N_out, ID <: BSplineInterpolationDimension}
     (; interp_dims, cache) = A
 
     out = make_zero!!(out)
@@ -114,9 +141,10 @@ function _interpolate!(
     denom = zero(eltype(t))
 
     for I in CartesianIndices(ntuple(dim_in -> 1:(degrees[dim_in] + 1), N_in))
-        B_product = prod(dim_in -> basis_function_vals[dim_in][I[dim_in]], 1:N_in)
+        B_product = prod(ntuple(dim_in -> basis_function_vals[dim_in][I[dim_in]], Val(N_in)))
         cp_index = ntuple(
-            dim_in -> idx[dim_in] + I[dim_in] - degrees[dim_in] - 1, N_in)
+            dim_in -> idx[dim_in] + I[dim_in] - degrees[dim_in] - 1, N_in
+        )
         weight = cache.weights[cp_index...]
         product = weight * B_product
         denom += product

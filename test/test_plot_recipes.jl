@@ -6,7 +6,7 @@ function test_surface(series, x, y, expected)
     plot_x, plot_y, values = series.args
     @test (plot_x, plot_y) == (x, y)
     @test size(values) == (length(y), length(x))
-    @test values == expected
+    return @test values == expected
 end
 
 @testset "Surface orientation" begin
@@ -59,9 +59,12 @@ end
         series = RecipesBase.apply_recipe(Dict{Symbol, Any}(), interp)
         @test length(series) == 2
         for (c, component) in enumerate(series)
-            plane = only(filter(
-                zi -> component.plotattributes[:label] ==
-                      "Output $c (z=$zi)", z))
+            plane = only(
+                filter(
+                    zi -> component.plotattributes[:label] ==
+                        "Output $c (z=$zi)", z
+                )
+            )
             test_surface(component, x, y, [c * f(xi, yi, plane) for yi in y, xi in x])
         end
     end

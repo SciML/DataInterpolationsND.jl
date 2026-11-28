@@ -1,22 +1,18 @@
-using SafeTestsets, Pkg
-const GROUP = get(ENV, "GROUP", "All")
+using SafeTestsets, SciMLTesting
 
-function activate_gpu_env()
-    Pkg.activate("gpu")
-    Pkg.develop(PackageSpec(path = dirname(@__DIR__)))
-    Pkg.instantiate()
-end
-
-if GROUP == "All" || GROUP == "Core"
-    @safetestset "Interpolations" include("test_interpolations.jl")
-    @safetestset "Derivatives" include("test_derivatives.jl")
-    @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")
-    @safetestset "Plot Recipes" include("test_plot_recipes.jl")
-elseif GROUP == "Extensions"
-    @safetestset "Symbolics Extension" include("test_symbolics_ext.jl")
-elseif GROUP == "QA"
-    @safetestset "Aqua" include("aqua.jl")
-elseif GROUP == "GPU"
-    activate_gpu_env()
-    # TODO: Add GPU tests
-end
+run_tests(;
+    core = () -> begin
+        @safetestset "Extrapolation" include("test_extrapolation.jl")
+        @safetestset "Interpolations" include("test_interpolations.jl")
+        @safetestset "Derivatives" include("test_derivatives.jl")
+        @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")
+        @safetestset "Interface" include("test_interface.jl")
+        @safetestset "Plot Recipes" include("test_plot_recipes.jl")
+    end,
+    groups = Dict(
+        "Extensions" => joinpath(@__DIR__, "Extensions", "test_symbolics_ext.jl"),
+        "GPU" => (; env = joinpath(@__DIR__, "gpu"), body = joinpath(@__DIR__, "gpu", "test_gpu.jl")),
+    ),
+    qa = (; env = joinpath(@__DIR__, "qa"), body = joinpath(@__DIR__, "qa", "qa.jl")),
+    all = ["Core"],
+)

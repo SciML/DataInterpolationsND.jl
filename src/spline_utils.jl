@@ -2,7 +2,7 @@
         knots_all,
         @Const(knot_values),
         @Const(multiplicities)
-)
+    )
     i = @index(Global, Linear)
     knot_value = knot_values[i]
 
@@ -23,9 +23,9 @@ safe_div(a, b) = iszero(b) ? zero(promote_type(typeof(a), typeof(b))) : a / b
 
 function cox_de_boor(
         basis_function_values, knots_all, t, idx, degree, d, k, deriv
-)
+    )
     T = eltype(basis_function_values)
-    if (k ≤ degree - d) || (k == degree + 2)
+    return if (k ≤ degree - d) || (k == degree + 2)
         zero(T)
     else
         i = idx + k - degree - 1
@@ -34,14 +34,22 @@ function cox_de_boor(
         tᵢ₊ₚ = knots_all[i + d]
         tᵢ₊ₚ₊₁ = knots_all[i + d + 1]
         if deriv
-            T(d * (safe_div(basis_function_values[k], tᵢ₊ₚ - tᵢ) -
-               safe_div(basis_function_values[k + 1], tᵢ₊ₚ₊₁ - tᵢ₊₁)))
+            T(
+                d * (
+                    safe_div(basis_function_values[k], tᵢ₊ₚ - tᵢ) -
+                        safe_div(basis_function_values[k + 1], tᵢ₊ₚ₊₁ - tᵢ₊₁)
+                )
+            )
         else
-            T(basis_function_values[k] * safe_div(t - tᵢ, tᵢ₊ₚ - tᵢ) +
-              basis_function_values[k + 1] * safe_div(tᵢ₊ₚ₊₁ - t, tᵢ₊ₚ₊₁ - tᵢ₊₁))
+            T(
+                basis_function_values[k] * safe_div(t - tᵢ, tᵢ₊ₚ - tᵢ) +
+                    basis_function_values[k + 1] * safe_div(tᵢ₊ₚ₊₁ - t, tᵢ₊ₚ₊₁ - tᵢ₊₁)
+            )
         end
     end
 end
+
+get_degree(::BSplineInterpolationDimension{<:Any, <:Any, <:Any, <:Any, <:Any, D}) where {D} = D
 
 # Basis function `Bᵢₚ` (Where `p` is the degree) has support on the interval `[tᵢ, tᵢ₊ₚ₊₁)`
 # where these `tᵢ` come from `itp_dim.knots_all`. That means that an input `t ∈ [tⱼ, tⱼ₊₁)` (where `j = idx`)
@@ -53,44 +61,85 @@ end
 # (0, …, 0, Bⱼ₋₁ ₁, Bⱼ₁, 0)
 #          ⋮
 # (Bⱼ₋ₚ ₚ, Bⱼ₋ₚ₊₁ ₚ, …, Bⱼₚ, 0)
-# 
-# The trailing zero is just a convenience for the algorithm and is removed in the output
+#
+# The trailing zero is just a convenience for the algorithm and is removed in the output.
+# The degree `p` is a type parameter of the interpolation dimension, so these tuples have a
+# length known at compile time.
 function get_basis_function_values(
         itp_dim::BSplineInterpolationDimension,
-        t::Number,
+        t::T_t,
         idx::Integer,
         derivative_order::Integer,
         multi_point_index::Nothing,
         dim_in::Integer
-)
-    (; degree, knots_all) = itp_dim
-    T = promote_type(typeof(t), eltype(itp_dim.basis_function_eval))
-    degree_plus_1 = degree + 1
+    ) where {T_t <: Number}
+    (; knots_all) = itp_dim
+    degree = get_degree(itp_dim)
+    T_eval = eltype(itp_dim.basis_function_eval)
+    # Use a concrete zero value for type stability
+    _zero = zero(promote_type(T_t, T_eval))
+    _one = one(promote_type(T_t, T_eval))
+    degree_plus_1 = Val(degree + 1)
 
     if derivative_order > degree
-        return ntuple(_ -> zero(T), degree_plus_1)
+        return ntuple(_ -> _zero, degree_plus_1)
     end
+    iszero(degree) && return (_one,)
 
-    degree_plus_2 = degree + 2
+    degree_plus_2 = Val(degree + 2)
 
     # Degree 0 basis function values
     basis_function_values = ntuple(
-        k -> (k == degree_plus_1) ? one(T) : zero(T),
+        k -> (k == degree + 1) ? _one : _zero,
         degree_plus_2
     )
 
+    boundary, mode, outside = extrapolation_boundary(itp_dim, t)
+    t_eval = t
+    if outside && mode != ExtrapolationType.Extension
+        if mode == ExtrapolationType.Constant
+            derivative_order > 0 && return ntuple(_ -> _zero, degree_plus_1)
+            t_eval = boundary + zero(t)
+        else
+            derivative_order > 1 && return ntuple(_ -> _zero, degree_plus_1)
+            edge = boundary + zero(t)
+            slope = _compute_basis_function_values(
+                basis_function_values, knots_all, edge, idx, degree, 1, degree_plus_2
+            )
+            derivative_order == 1 && return _drop_last(slope)
+            values = _compute_basis_function_values(
+                basis_function_values, knots_all, edge, idx, degree, 0, degree_plus_2
+            )
+            return ntuple(i -> values[i] + (t - edge) * slope[i], degree_plus_1)
+        end
+    end
+
     # Higher order basis function values
+    # Use a helper function to avoid capturing mutable variables in closures
+    basis_function_values = _compute_basis_function_values(
+        basis_function_values, knots_all, t_eval, idx, degree, derivative_order, degree_plus_2
+    )
+
+    return _drop_last(basis_function_values)
+end
+
+# Remove the trailing zero of the basis function values
+_drop_last(values::NTuple{N, Any}) where {N} = ntuple(i -> values[i], Val(N - 1))
+
+# Helper function to avoid type instability from captured variables in closures
+function _compute_basis_function_values(
+        basis_function_values, knots_all, t, idx, degree, derivative_order, degree_plus_2
+    )
     for d in 1:degree
         deriv = d > degree - derivative_order
+        # Create a local copy for the closure to capture
+        bfv = basis_function_values
         basis_function_values = ntuple(
-            k -> cox_de_boor(
-                basis_function_values, knots_all, t, idx, degree, d, k, deriv
-            ),
+            k -> cox_de_boor(bfv, knots_all, t, idx, degree, d, k, deriv),
             degree_plus_2
         )
     end
-
-    basis_function_values[1:degree_plus_1]
+    return basis_function_values
 end
 
 # Get the basis function values for one point in an
@@ -102,9 +151,11 @@ function get_basis_function_values(
         derivative_order::Integer,
         multi_point_index::Number,
         dim_in::Integer
-)
-    view(itp_dim.basis_function_eval,
-        multi_point_index, :, derivative_order + 1)
+    )
+    return view(
+        itp_dim.basis_function_eval,
+        multi_point_index, :, derivative_order + 1
+    )
 end
 
 # Get the basis function values for one point in a
@@ -116,9 +167,11 @@ function get_basis_function_values(
         derivative_order::Integer,
         multi_point_index::NTuple{N_in, <:Integer},
         dim_in::Integer
-) where {N_in}
-    view(itp_dim.basis_function_eval,
-        multi_point_index[dim_in], :, derivative_order + 1)
+    ) where {N_in}
+    return view(
+        itp_dim.basis_function_eval,
+        multi_point_index[dim_in], :, derivative_order + 1
+    )
 end
 
 # Get all basis function values to evaluate a BSpline interpolation in t
@@ -128,12 +181,13 @@ function get_basis_function_values_all(
         idx::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, <:Integer},
         multi_point_index
-) where {N_in, N_out}
-    ntuple(
-        dim_in -> get_basis_function_values(
-            A.interp_dims[dim_in], t[dim_in], idx[dim_in], derivative_orders[dim_in], multi_point_index, dim_in
+    ) where {N_in, N_out}
+    # `map` rather than indexing with `dim_in`, as the dimensions can differ in type (degree)
+    return map(
+        (itp_dim, t_, idx_, derivative_order, dim_in) -> get_basis_function_values(
+            itp_dim, t_, idx_, derivative_order, multi_point_index, dim_in
         ),
-        N_in
+        A.interp_dims, t, idx, derivative_orders, ntuple(identity, Val(N_in))
     )
 end
 
@@ -149,12 +203,14 @@ end
 
 @kernel function basis_function_eval_kernel(
         itp_dim
-)
+    )
     i, derivative_order_plus_1 = @index(Global, NTuple)
 
-    itp_dim.basis_function_eval[i,
-    :,
-    derivative_order_plus_1] .= get_basis_function_values(
+    itp_dim.basis_function_eval[
+        i,
+        :,
+        derivative_order_plus_1,
+    ] .= get_basis_function_values(
         itp_dim,
         itp_dim.t_eval[i],
         itp_dim.idx_eval[i],
@@ -165,16 +221,16 @@ end
 end
 
 # Wrapper for a BSplineInterpolationDimension which acts as a vector of the values
-# of the i-th basis function in the `itp_dim.t_eval`. 
+# of the i-th basis function in the `itp_dim.t_eval`.
 struct BasisFunctionVector{ID <: BSplineInterpolationDimension, T} <: AbstractVector{T}
     itp_dim::ID
     i::Int
     derivative_order_eval::Int
     function BasisFunctionVector(itp_dim, i, derivative_order_eval)
         n_basis_functions = get_n_basis_functions(itp_dim)
-        @assert 1≤i≤n_basis_functions "The itp_dim has only $n_basis_functions basis functions, got $i."
-        @assert 0≤derivative_order_eval≤itp_dim.max_derivative_order_eval "The itp_dim has max_derivative_order_eval = $(itp_dim.max_derivative_order_eval), got $derivative_order_eval."
-        new{typeof(itp_dim), eltype(itp_dim.basis_function_eval)}(
+        @assert 1 ≤ i ≤ n_basis_functions "The itp_dim has only $n_basis_functions basis functions, got $i."
+        @assert 0 ≤ derivative_order_eval ≤ itp_dim.max_derivative_order_eval "The itp_dim has max_derivative_order_eval = $(itp_dim.max_derivative_order_eval), got $derivative_order_eval."
+        return new{typeof(itp_dim), eltype(itp_dim.basis_function_eval)}(
             itp_dim, i, derivative_order_eval
         )
     end
@@ -187,7 +243,7 @@ function Base.getindex(bfv::BasisFunctionVector, j)
     (; itp_dim, i, derivative_order_eval) = bfv
     (; basis_function_eval, idx_eval, degree) = itp_dim
     idx = idx_eval[j]
-    if i ≤ idx ≤ i + degree
+    return if i ≤ idx ≤ i + degree
         basis_function_eval[j, degree + i - idx + 1, derivative_order_eval + 1]
     else
         zero(eltype(basis_function_eval))
@@ -195,7 +251,7 @@ function Base.getindex(bfv::BasisFunctionVector, j)
 end
 
 function get_n_basis_functions(itp_dim::BSplineInterpolationDimension)
-    length(itp_dim.knots_all) - itp_dim.degree - 1
+    return length(itp_dim.knots_all) - itp_dim.degree - 1
 end
 
 """

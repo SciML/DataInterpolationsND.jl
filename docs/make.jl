@@ -3,7 +3,6 @@ using Documenter, DataInterpolationsND
 makedocs(
     sitename = "DataInterpolationsND.jl",
     clean = true,
-    doctest = false,
     linkcheck = true,
     format = Documenter.HTML(
         assets = ["assets/favicon.ico"],
@@ -14,7 +13,7 @@ makedocs(
         "Usage" => "usage.md",
         "Interpolation Types" => "interpolation_types.md",
         "Splines" => "splines.md",
-        "API" => "api.md"
+        "API" => "api.md",
     ]
 )
 
