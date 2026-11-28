@@ -68,14 +68,14 @@ end
     if ndims(out) == 2
         @series begin
             seriestype := :surface
-            x, y, out
+            x, y, permutedims(out, (2, 1))
         end
     else
         for k in axes(out, 3)
             @series begin
                 seriestype := :surface
                 label := "Output $k"
-                x, y, out[:, :, k]
+                x, y, permutedims(out[:, :, k], (2, 1))
             end
         end
     end
@@ -100,14 +100,14 @@ end
         @series begin
             seriestype := :surface
             title := "Slice at z = $(z[k])"
-            x, y, out[:, :, k]
+            x, y, permutedims(out[:, :, k], (2, 1))
         end
     else
         for c in axes(out, 4)
             @series begin
                 seriestype := :surface
                 label := "Output $c (z=$(z[k]))"
-                x, y, out[:, :, k, c]
+                x, y, permutedims(out[:, :, k, c], (2, 1))
             end
         end
     end
