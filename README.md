@@ -11,6 +11,7 @@
 [![SciML Code Style](https://img.shields.io/static/v1?label=code%20style&message=SciML&color=9558b2&labelColor=389826)](https://github.com/SciML/SciMLStyle)
 
 DataInterpolationsND.jl is a library for interpolating arbitrarily high dimensional array data. The domain of this interpolation is a (hyper)rectangle. Support is included for efficient evaluation at multiple points in the domain. CPU evaluation uses plain loops; load [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl) for GPU construction and batch evaluation.
+Loading KernelAbstractions also enables threading for large CPU batches into dense, non-aliasing output arrays.
 
 For one dimensional interpolation see also [DataInterpolations.jl](https://github.com/SciML/DataInterpolations.jl).
 

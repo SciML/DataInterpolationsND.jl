@@ -1,6 +1,6 @@
 module DataInterpolationsNDKernelAbstractionsExt
 
-using DataInterpolationsND: DataInterpolationsND, CPUBackend, evaluate_point!,
+using DataInterpolationsND: DataInterpolationsND, NDInterpolation, NURBSWeights, CPUBackend, evaluate_point!,
     expand_knot_vector_point!, set_eval_idx_point!, set_basis_function_eval_point!
 using KernelAbstractions: KernelAbstractions, @Const, @index, @kernel, get_backend,
     synchronize
@@ -12,10 +12,41 @@ function DataInterpolationsND.execution_backend(array::AbstractArray)
     return backend isa KernelAbstractions.CPU ? CPUBackend() : backend
 end
 
-function DataInterpolationsND.evaluate_batch!(backend::KernelAbstractions.Backend, out, interp, derivative_orders, grid)
+function aliases_interpolation(out, interp)
+    Base.mightalias(out, interp.u) && return true
+    for dim in interp.interp_dims, field in fieldnames(typeof(dim))
+        value = getfield(dim, field)
+        value isa AbstractArray && Base.mightalias(out, value) && return true
+    end
+    return interp.cache isa NURBSWeights && Base.mightalias(out, interp.cache.weights)
+end
+
+function DataInterpolationsND.evaluate_batch!(
+        backend::CPUBackend, out::Array, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}
+    ) where {N_in, grid}
+    dims = grid ? size(out)[1:N_in] : (size(out, 1),)
+    indices = CartesianIndices(dims)
+    # Keep task scheduling in the extension so CPU-only trimmed executables
+    # can use the serial loop even when run with multiple Julia threads.
+    if Threads.nthreads() == 1 || length(indices) < 16_384 || aliases_interpolation(out, interp)
+        return invoke(
+            DataInterpolationsND.evaluate_batch!,
+            Tuple{CPUBackend, AbstractArray, NDInterpolation, Any, Val},
+            backend, out, interp, derivative_orders, mode
+        )
+    end
+    Threads.@threads for index in indices
+        evaluate_point!(out, interp, derivative_orders, mode, Tuple(index))
+    end
+    return out
+end
+
+function DataInterpolationsND.evaluate_batch!(
+        backend::KernelAbstractions.Backend, out, interp, derivative_orders, mode::Val{grid}
+    ) where {grid}
     N_in = length(interp.interp_dims)
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
-    eval_kernel(backend)(out, interp, derivative_orders, Val(grid); ndrange = dims)
+    eval_kernel(backend)(out, interp, derivative_orders, mode; ndrange = dims)
     synchronize(backend)
     return out
 end

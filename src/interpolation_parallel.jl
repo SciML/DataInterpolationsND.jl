@@ -39,7 +39,7 @@ function eval_unstructured!(
     validate_derivative_orders(derivative_orders, interp; multi_point = true)
     @assert all(i -> length(interp.interp_dims[i].t_eval) == size(out, 1), N_in) "The t_eval of all interpolation dimensions must have the same length as the first dimension of out."
     @assert size(out)[2:end] == get_output_size(interp) "The size of the last N_out dimensions of out must be the same as the output size of the interpolation."
-    evaluate_batch!(execution_backend(out), out, interp, derivative_orders, false)
+    evaluate_batch!(execution_backend(out), out, interp, derivative_orders, Val(false))
     return out
 end
 
@@ -82,7 +82,7 @@ function eval_grid!(
     validate_derivative_orders(derivative_orders, interp; multi_point = true)
     @assert all(i -> size(out, i) == length(interp.interp_dims[i].t_eval), N_in) "For the first N_in dimensions of out the length must match the t_eval of the corresponding interpolation dimension."
     @assert size(out)[(N_in + 1):end] == get_output_size(interp) "The size of the last N_out dimensions of out must be the same as the output size of the interpolation."
-    evaluate_batch!(execution_backend(out), out, interp, derivative_orders, true)
+    evaluate_batch!(execution_backend(out), out, interp, derivative_orders, Val(true))
     return out
 end
 
@@ -114,9 +114,10 @@ function evaluate_point!(out, A, derivative_orders, ::Val{eval_grid}, k) where {
     end
 end
 
-function evaluate_batch!(::CPUBackend, out, interp::NDInterpolation{N_in}, derivative_orders, grid) where {N_in}
+function evaluate_batch!(
+        ::CPUBackend, out, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}
+    ) where {N_in, grid}
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
-    mode = Val(grid)
     for index in CartesianIndices(dims)
         evaluate_point!(out, interp, derivative_orders, mode, Tuple(index))
     end
