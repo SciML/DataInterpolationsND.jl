@@ -1,0 +1,49 @@
+using LinearAlgebra: I, mul!
+using LinearMaps: LinearMap
+using NDInterpolations
+
+@testset "Unstructured 2D forward evaluation" begin
+    u = [1.0 9.0; 5.0 13.0]
+    dims = (
+        LinearInterpolationDimension([0.0, 2.0]; t_eval = [1.0, 0.0, 2.0]),
+        LinearInterpolationDimension([0.0, 4.0]; t_eval = [1.0, 4.0, 3.0])
+    )
+    interp = NDInterpolation(u, dims)
+    @test eval_unstructured(interp) ≈ [5.0, 9.0, 11.0]
+    @test LinearMap(interp, Val(:unstructured)) * vec(u) ≈ [5.0, 9.0, 11.0]
+end
+
+@testset "Point evaluation with a matrix payload" begin
+    u = reshape(collect(1.0:8.0), 2, 2, 2)
+    interp = NDInterpolation(u, LinearInterpolationDimension([0.0, 2.0]))
+    @test size(interp(0.5)) == (2, 2)
+    @test interp(0.5) ≈ [1.25 5.25; 3.25 7.25]
+end
+
+@testset "Grid adjoint with payload size $(payload_size), empty = $(empty_grid)" for payload_size in (
+        (), (2, 2)), empty_grid in (false, true)
+    x_eval = empty_grid ? Float64[] : [0.5, 1.5]
+    x_weights = empty_grid ? zeros(0, 2) : [0.75 0.25; 0.25 0.75]
+    y_weights = [0.75 0.25; 0.5 0.5; 0.25 0.75]
+    dims = (
+        LinearInterpolationDimension([0.0, 2.0]; t_eval = x_eval),
+        LinearInterpolationDimension([0.0, 4.0]; t_eval = [1.0, 2.0, 3.0])
+    )
+    n_components = prod(payload_size; init = 1)
+    u = reshape(collect(1.0:(4 * n_components)), 2, 2, payload_size...)
+    interp = NDInterpolation(u, dims)
+    map = LinearMap(interp, Val(:grid))
+
+    weights = kron(y_weights, x_weights)
+    reference = kron(Matrix{Float64}(I, n_components, n_components), weights)
+    @test size(map) == size(reference)
+    @test map * vec(u) ≈ reference * vec(u)
+
+    rhs = collect(1.0:size(reference, 1))
+    expected = transpose(reference) * rhs
+    dest = fill(10.0, length(u))
+    @test mul!(dest, map', rhs) ≈ expected
+    @test mul!(dest, map', rhs) ≈ expected
+    fill!(dest, NaN)
+    @test mul!(dest, map', rhs) ≈ expected
+end

@@ -27,12 +27,14 @@ function _interpolate_adjoint!(
                 iszero(d) ? t₂ - t_ : -one(t_)
             end
         end
-        J = (ntuple(i -> idx[i] + I[i], N_in)..., ..)
+        J = ntuple(i -> idx[i] + I[i], N_in)
 
         if iszero(N_out)
             Atomix.@atomic A.u[J...] += c * out
         else
-            Atomix.@atomic A.u[J...] += c * out
+            for component in CartesianIndices(out)
+                Atomix.@atomic A.u[J..., Tuple(component)...] += c * out[component]
+            end
         end
     end
     return nothing

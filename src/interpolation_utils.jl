@@ -109,7 +109,7 @@ function make_out(
         interp::NDInterpolation{N_in},
         t::NTuple{N_in, >:Number}
 ) where {N_in}
-    similar(interp.u, ouput_type(interp, t))
+    similar(interp.u, output_type(interp, t), get_output_size(interp))
 end
 
 get_left(::AbstractInterpolationDimension) = false

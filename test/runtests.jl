@@ -11,6 +11,7 @@ if GROUP == "All" || GROUP == "Core"
     @safetestset "Interpolations" include("test_interpolations.jl")
     @safetestset "Derivatives" include("test_derivatives.jl")
     @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")
+    @safetestset "LinearMaps" include("test_linear_maps.jl")
 elseif GROUP == "QA"
     @safetestset "Aqua" include("aqua.jl")
 elseif GROUP == "GPU"

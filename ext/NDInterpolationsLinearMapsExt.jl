@@ -27,6 +27,7 @@ function LinearMaps.LinearMap(
     end
 
     function map_adjoint!(u_flat, out_flat)
+        fill!(u_flat, zero(eltype(u_flat)))
         u_reshaped = reshape(u_flat, size(interp.u))
         out_reshaped = reshape(out_flat, size_out)
 

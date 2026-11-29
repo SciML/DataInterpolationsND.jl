@@ -114,7 +114,7 @@ function eval_grid!(
 end
 
 function get_eval_params(
-        A::NDInterpolation{N_in, N_out}, eval_grid::Bool, k::NTuple{N_in, Int}
+        A::NDInterpolation{N_in, N_out}, eval_grid::Bool, k::Tuple{Vararg{Int}}
 ) where {N_in, N_out}
     if eval_grid
         t_eval = ntuple(i -> A.interp_dims[i].t_eval[k[i]], N_in)
@@ -135,14 +135,15 @@ end
 )
     k = @index(Global, NTuple)
     N_out, t_eval, idx_eval = get_eval_params(A, eval_grid, k)
+    multi_point_index = eval_grid ? k : only(k)
 
     if iszero(N_out)
         out[k...] = _interpolate!(
-            make_out(A, t_eval), A, t_eval, idx_eval, derivative_orders, k)
+            make_out(A, t_eval), A, t_eval, idx_eval, derivative_orders, multi_point_index)
     else
         _interpolate!(
             view(out, k..., ..),
-            A, t_eval, idx_eval, derivative_orders, k)
+            A, t_eval, idx_eval, derivative_orders, multi_point_index)
     end
 end
 
