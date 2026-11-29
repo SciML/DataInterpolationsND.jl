@@ -1,4 +1,6 @@
 using Adapt: @adapt_structure
+using GPUArraysCore: allowscalar
+using JLArrays: JLArray
 using NDInterpolations: AbstractInterpolationDimension, EmptyCache
 using NDInterpolations
 using Random
@@ -144,6 +146,44 @@ end
         @test eval_grid(interp) == expected_values
         @test eval_unstructured(interp) == expected_values
     end
+end
+
+@testset "Constant point evaluation into a device array" begin
+    allowscalar(false)
+    dim = ConstantInterpolationDimension([0.0, 1.0, 2.0])
+    interp = NDInterpolation(reshape([1.0, 2.0, 3.0], 3, 1), dim)
+    dest = JLArray([NaN])
+    @test Array(interp(dest, 0.25)) == [1.0]
+
+    u = OffsetPayloadArray(Float32[1 2; -0.0 4.5; 3 6], (0, -1))
+    interp = NDInterpolation(u, dim)
+    dest = JLArray(zeros(2))
+    @test isequal(Array(interp(dest, 1.5)), [-0.0, 4.5])
+
+    interp = NDInterpolation(zeros(Float32, 3, 0), dim)
+    dest = JLArray(Float32[])
+    @test interp(dest, 0.25) === dest
+end
+
+@testset "Grid adjoint with different payload axes" begin
+    dim = LinearInterpolationDimension([0.0, 1.0]; t_eval = [0.25])
+    rhs = OffsetPayloadArray(Float32[8 -4], (0, -1))
+    @testset "Destination starts at $first_component" for first_component in (1, 2)
+        storage = fill(10.0, 2, first_component + 1)
+        cols = first_component:(first_component + 1)
+        dest = first_component == 1 ? storage : view(storage, :, Base.IdentityUnitRange(cols))
+        interp = NDInterpolation(dest, dim)
+        eval_grid!(rhs, interp; adjoint = true)
+        expected = fill(10.0, size(storage))
+        expected[:, cols] = [16.0 7.0; 12.0 9.0]
+        @test storage == expected
+    end
+
+    empty_dim = LinearInterpolationDimension([0.0, 1.0]; t_eval = Float64[])
+    dest = [-0.0 2.0; 0.0 3.0]
+    interp = NDInterpolation(dest, empty_dim)
+    eval_grid!(OffsetPayloadArray(zeros(Float32, 0, 2), (0, -1)), interp; adjoint = true)
+    @test isequal(dest, [-0.0 2.0; 0.0 3.0])
 end
 
 @testset "Unstructured point count in dimension $dim" for dim in 1:3

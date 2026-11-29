@@ -22,6 +22,8 @@ Atomix = "1.1.1"
 DataInterpolations = "8"
 EllipsisNotation = "1.8.0"
 ForwardDiff = "0"
+GPUArraysCore = "0.2"
+JLArrays = "0.3, 0.4"
 KernelAbstractions = "0.9.34"
 LinearAlgebra = "1"
 LinearMaps = "3.11.4"
@@ -35,6 +37,8 @@ julia = "1"
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
 DataInterpolations = "82cc6244-b520-54b8-b5a6-8a565e85f1d0"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
+GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
+JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LinearMaps = "7a12625a-238d-50fd-b39a-03d52299707e"
 Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
@@ -43,4 +47,4 @@ SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Aqua", "DataInterpolations", "ForwardDiff", "LinearAlgebra", "LinearMaps", "Pkg", "Random", "SafeTestsets", "Test"]
+test = ["Aqua", "DataInterpolations", "ForwardDiff", "GPUArraysCore", "JLArrays", "LinearAlgebra", "LinearMaps", "Pkg", "Random", "SafeTestsets", "Test"]

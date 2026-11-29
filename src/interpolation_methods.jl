@@ -57,6 +57,10 @@ function _interpolate!(
         i -> t[i] >= A.interp_dims[i].t[end] ? length(A.interp_dims[i].t) : idx[i], N_in)
     if iszero(N_out)
         out = A.u[idx...]
+    elseif isnothing(multi_point_index)
+        # Materialize the selected payload on its backend for a positional bulk transfer.
+        ranges = ntuple(i -> UnitRange(axes(A.u, N_in + i)), N_out)
+        copyto!(out, A.u[idx..., ranges...])
     else
         source_indices = CartesianIndices(ntuple(i -> axes(A.u, N_in + i), N_out))
         for (source_index, dest_index) in zip(source_indices, CartesianIndices(out))

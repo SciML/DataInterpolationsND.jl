@@ -33,8 +33,9 @@ function _interpolate_adjoint!(
         if iszero(N_out)
             Atomix.@atomic A.u[J...] += c * out
         else
-            for component in CartesianIndices(out)
-                Atomix.@atomic A.u[J..., Tuple(component)...] += c * out[component]
+            dest_indices = CartesianIndices(ntuple(i -> axes(A.u, N_in + i), N_out))
+            for (rhs_index, dest_index) in zip(CartesianIndices(out), dest_indices)
+                Atomix.@atomic A.u[J..., Tuple(dest_index)...] += c * out[rhs_index]
             end
         end
     end
