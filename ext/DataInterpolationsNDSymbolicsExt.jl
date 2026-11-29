@@ -104,6 +104,16 @@ function (d::NDPartialDerivative)(interp, args...)
     )
 end
 
+function SymbolicUtils.Term{T}(d::NDPartialDerivative, args; kw...) where {T}
+    interp = SymbolicUtils.unwrap_const(first(args))
+    if interp isa NDInterpolation
+        # Capture the substituted interpolation so Symbolics only differentiates the coordinates.
+        op = DifferentiatedNDInterpolation(interp, d.derivative_orders)
+        return SymbolicUtils.Term{T}(op, args[2:end]; kw...)
+    end
+    return invoke(SymbolicUtils.Term{T}, Tuple{Any, Any}, d, args; kw...)
+end
+
 Base.nameof(::NDPartialDerivative) = :NDPartialDerivative
 
 interp_output_shape(interp::NDInterpolation{N_in, N_out}) where {N_in, N_out} = output_shape(interp, Val(N_out))

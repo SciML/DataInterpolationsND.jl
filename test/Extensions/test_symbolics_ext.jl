@@ -172,3 +172,24 @@ end
     @test SU.symtype(partial) == Vector{Real}
     @test size(partial) == (2,)
 end
+
+@testset "Repeated array component differentiation after substitution" begin
+    @variables (q::NDInterpolation)(..)[1:2, 1:2]
+    xs = [0.0, 1.0]
+    ys = [0.0, 1.0]
+    polynomial(a, b) = 2 + 7a - 4b + 5a * b
+    data = zeros(2, 2, 2, 2)
+    data[:, :, 2, 2] .= polynomial.(xs, ys')
+    mat = NDInterpolation(data, (LinearInterpolationDimension(xs), LinearInterpolationDimension(ys)))
+
+    dx = Symbolics.derivative(q(x, y)[2, 2], x)
+    concrete_dx = substitute(dx, Dict(q => mat))
+    a, b = 0.4, 0.8
+    point = Dict(x => a, y => b)
+    @test Symbolics.value(substitute(concrete_dx, point; fold = Val(true))) ≈ 7 + 5b
+
+    dxy = Symbolics.derivative(concrete_dx, y)
+    @test Symbolics.value(substitute(dxy, point; fold = Val(true))) ≈ 5
+    f = build_function(dxy, x, y; expression = Val{false})
+    @test f(a, b) ≈ 5
+end
