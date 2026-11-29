@@ -85,3 +85,18 @@ end
     @test map' * rhs == expected
     @test mul!(zeros(2), map', rhs) == expected
 end
+
+@testset "Grid adjoint with a wider RHS type" begin
+    dims = map((1.0f20, 1.0f-20, 1.0f-20)) do width
+        LinearInterpolationDimension(Float32[0, width]; t_eval = [width / 2])
+    end
+    u = zeros(Float32, 2, 2, 2)
+    interp = NDInterpolation(u, dims)
+    map_grid = LinearMap(interp, Val(:grid))
+    rhs = [8.0]
+    expected = ones(Float32, size(u))
+
+    @test mul!(zeros(Float32, length(u)), map_grid', rhs) ≈ vec(expected)
+    eval_grid!(reshape(rhs, 1, 1, 1), interp; adjoint = true)
+    @test u ≈ expected
+end

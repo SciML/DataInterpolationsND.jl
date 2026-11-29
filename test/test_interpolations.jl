@@ -95,6 +95,37 @@ end
     @test_throws AssertionError eval_unstructured!(zeros(1), interp)
 end
 
+@testset "Grid destination size in dimension $dim" for dim in 1:2
+    axis = LinearInterpolationDimension([0.0, 1.0]; t_eval = [0.25])
+    interp = NDInterpolation(ones(2, 2), (axis, axis))
+    size_out = ntuple(i -> i == dim ? 0 : 1, 2)
+    @test_throws AssertionError eval_grid!(zeros(size_out), interp)
+end
+
+@testset "Grid and unstructured evaluation with $ID" for ID in (
+    ConstantInterpolationDimension, LinearInterpolationDimension,
+    BSplineInterpolationDimension)
+    knots = [0.0, 1.0]
+    args = ID === BSplineInterpolationDimension ? (1,) : ()
+    dims = (
+        ID(knots, args...; t_eval = [0.25, 1.0]),
+        ID(knots, args...; t_eval = [1.0, 0.5])
+    )
+    u = [1.0 5.0; 3.0 7.0]
+    expected_grid = ID === ConstantInterpolationDimension ? [5.0 1.0; 7.0 3.0] :
+                    [5.5 3.5; 7.0 5.0]
+    expected_points = [expected_grid[1, 1], expected_grid[2, 2]]
+    interp = NDInterpolation(u, dims)
+    @test eval_grid(interp) ≈ expected_grid
+    @test eval_unstructured(interp) ≈ expected_points
+
+    offsets = reshape(collect(0.0:10.0:50.0), 1, 1, 2, 3)
+    interp = NDInterpolation(u .+ offsets, dims)
+    @test eval_grid(interp) ≈ expected_grid .+ offsets
+    @test eval_unstructured(interp) ≈
+          reshape(expected_points, 2, 1, 1) .+ reshape(offsets, 1, 2, 3)
+end
+
 @testset "BSpline Interpolation" begin
     test_globally_constant(
         BSplineInterpolationDimension, args1 = (2,), args2 = (3,),

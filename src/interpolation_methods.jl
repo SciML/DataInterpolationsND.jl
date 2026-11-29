@@ -58,7 +58,9 @@ function _interpolate!(
     if iszero(N_out)
         out = A.u[idx...]
     else
-        out .= view(A.u, idx..., ..)
+        for component in CartesianIndices(out)
+            out[component] = A.u[idx..., Tuple(component)...]
+        end
     end
     return out
 end

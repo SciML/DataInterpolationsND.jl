@@ -17,7 +17,7 @@ function _interpolate_adjoint!(
         t_vol *= t₂ - t₁
     end
     inv_t_vol = inv(t_vol)
-    weight_type = promote_type(output_type(A, t), typeof(inv_t_vol))
+    weight_type = promote_type(output_type(A, t), typeof(inv_t_vol), eltype(out))
 
     # Loop over the corners of the (hyper)rectangle `t` is in
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
