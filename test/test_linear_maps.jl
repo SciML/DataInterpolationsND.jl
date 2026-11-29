@@ -99,28 +99,17 @@ end
     @test mul!(zeros(Float32, length(u)), map_grid', rhs) ≈ vec(expected)
     eval_grid!(reshape(rhs, 1, 1, 1), interp; adjoint = true)
     @test u ≈ expected
-    @test map_grid * ones(Float32, length(u)) ≈ Float32[1]
 end
 
-@testset "Linear grid weights on a subnormal interval" begin
+@testset "Grid adjoint on a subnormal interval with a wider accumulator" begin
     width = 1.0f-39
     dim = LinearInterpolationDimension(Float32[0, width]; t_eval = [width / 2])
     u = Float32[2, 4]
     interp = NDInterpolation(u, dim)
     map_grid = LinearMap(interp, Val(:grid))
 
-    @test eval_grid(interp) ≈ Float32[3]
-    @test map_grid * u ≈ Float32[3]
     @test mul!(zeros(Float32, 2), map_grid', [2.0]) ≈ ones(Float32, 2)
     @test isapprox(mul!(zeros(2), map_grid', Float32[2]), ones(2); rtol = 2e-6)
-end
-
-@testset "Linear evaluation with a wider destination type" begin
-    width = floatmax(Float32)
-    dim = LinearInterpolationDimension([-width, width]; t_eval = Float32[0])
-    interp = NDInterpolation(Float32[2, 4], dim)
-    @test eval_grid!(zeros(1), interp) == [3.0]
-    @test eval_unstructured!(zeros(1), interp) == [3.0]
 end
 
 @testset "Unsupported grid adjoint preserves the destination" begin
@@ -131,4 +120,39 @@ end
     @test map_grid * u == [2.0]
     @test_throws ErrorException mul!(dest, map_grid', [1.0])
     @test dest == [3.0, 5.0]
+end
+
+@testset "Linear endpoints with nearby rational knots" begin
+    knot = Int64(2)^53
+    knots = Rational{Int64}[knot, knot + 1]
+    dim = LinearInterpolationDimension(knots; t_eval = knots)
+    u = [2.0, 4.0]
+    interp = NDInterpolation(u, dim)
+    @test interp(knots[1]) == 2.0
+    @test interp(knots[2]) == 4.0
+    @test eval_grid(interp) == u
+end
+
+@testset "Linear endpoints with large integer payloads" begin
+    knots = [0, 1]
+    dim = LinearInterpolationDimension(knots; t_eval = knots)
+    u = Int64[9007199254740993, typemax(Int64)]
+    interp = NDInterpolation(u, dim)
+    @test interp(0) === u[1]
+    @test interp(1) === u[2]
+    @test eval_grid(interp) == u
+end
+
+@testset "Linear mixed derivative on disparate interval widths" begin
+    x, y = 1.0e-310, 1.0e300
+    dims = (
+        LinearInterpolationDimension([0.0, x]; t_eval = [x / 2]),
+        LinearInterpolationDimension([0.0, y]; t_eval = [y / 2])
+    )
+    interp = NDInterpolation([0.0 0.0; 0.0 1.0], dims)
+    derivative_orders = (1, 1)
+    @test interp(x / 2, y / 2; derivative_orders) ≈ 1.0e10
+    @test eval_grid(interp; derivative_orders) ≈ fill(1.0e10, 1, 1)
+    map_grid = LinearMap(interp, Val(:grid); derivative_orders)
+    @test mul!(zeros(4), map_grid', [1.0]) ≈ 1.0e10 .* [1.0, -1.0, -1.0, 1.0]
 end

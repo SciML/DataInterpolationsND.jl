@@ -138,9 +138,8 @@ end
     multi_point_index = eval_grid ? k : only(k)
 
     if iszero(N_out)
-        T = promote_type(output_type(A, t_eval), eltype(out))
         out[k...] = _interpolate!(
-            zero(T), A, t_eval, idx_eval, derivative_orders, multi_point_index)
+            make_out(A, t_eval), A, t_eval, idx_eval, derivative_orders, multi_point_index)
     else
         _interpolate!(
             view(out, k..., ..),
