@@ -1,11 +1,10 @@
-
 # BSpline basis visualization
 
 
 @recipe function f(
-    itp_dim::BSplineInterpolationDimension;
-    derivative_order = 0,
-)
+        itp_dim::BSplineInterpolationDimension;
+        derivative_order = 0,
+    )
     n_basis_functions = get_n_basis_functions(itp_dim)
 
     # Plot each basis function
@@ -25,7 +24,6 @@
         itp_dim.t, zero(itp_dim.t)
     end
 end
-
 
 
 # 1D NDInterpolation
@@ -52,7 +50,6 @@ end
         end
     end
 end
-
 
 
 # 2D NDInterpolation
