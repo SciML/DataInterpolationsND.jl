@@ -85,6 +85,38 @@ end
     typeof(interp)(interp.interp, orders)(args...)
 end
 
+# A callable's symbolic shape describes its result. Pass array-valued callables
+# through a scalar reference so indexed differentiation treats them as parameters.
+struct InterpolationRef{I}
+    interp::I
+end
+
+Base.getindex(ref::InterpolationRef) = ref
+
+SymbolicUtils.promote_symtype(::Type{InterpolationRef}, T::SymbolicUtils.TypeT) = Array{InterpolationRef{T}, 0}
+SymbolicUtils.promote_shape(::Type{InterpolationRef}, ::SymbolicUtils.ShapeT) = SymbolicUtils.ShapeVecT()
+
+@static if isdefined(Symbolics, :symbolic_zero)
+    Symbolics.symbolic_zero(::Type{<:InterpolationRef}, ::SymbolicUtils.ShapeT) = unwrap(Num(0))
+end
+
+function interpolation_argument(interp)
+    SymbolicUtils.is_array_shape(SymbolicUtils.shape(interp)) || return interp
+    return SymbolicUtils.term(getindex, SymbolicUtils.term(InterpolationRef, interp))
+end
+
+function unwrap_interpolation_argument(arg)
+    if SymbolicUtils.iscall(arg) && SymbolicUtils.operation(arg) === getindex
+        args = SymbolicUtils.arguments(arg)
+        if length(args) == 1 && SymbolicUtils.iscall(first(args)) &&
+                SymbolicUtils.operation(first(args)) === InterpolationRef
+            arg = only(SymbolicUtils.arguments(first(args)))
+        end
+    end
+    interp = SymbolicUtils.unwrap_const(arg)
+    return interp isa InterpolationRef ? interp.interp : interp
+end
+
 # Partial derivative of the `NDInterpolation` passed as the first argument, which lets
 # the interpolation itself be symbolic. `output_shape` is the shape of the result.
 struct NDPartialDerivative{N_in, S}
@@ -96,6 +128,10 @@ function (d::NDPartialDerivative)(interp::NDInterpolation, args::Number...)
     return interp(args; derivative_orders = d.derivative_orders)
 end
 
+function (d::NDPartialDerivative)(ref::InterpolationRef, args::Number...)
+    return d(ref.interp, args...)
+end
+
 function (d::NDPartialDerivative)(interp, args...)
     return SymbolicUtils.term(
         d, interp, args...;
@@ -104,14 +140,14 @@ function (d::NDPartialDerivative)(interp, args...)
     )
 end
 
-function SymbolicUtils.Term{T}(d::NDPartialDerivative, args; kw...) where {T}
-    interp = SymbolicUtils.unwrap_const(first(args))
+function SymbolicUtils.Term{T}(d::NDPartialDerivative, args; shape = SymbolicUtils.promote_shape(d), kw...) where {T}
+    interp = unwrap_interpolation_argument(first(args))
     if interp isa NDInterpolation
         # Capture the substituted interpolation so Symbolics only differentiates the coordinates.
         op = DifferentiatedNDInterpolation(interp, d.derivative_orders)
-        return SymbolicUtils.Term{T}(op, args[2:end]; kw...)
+        return SymbolicUtils.Term{T}(op, args[2:end]; shape = interp_output_shape(interp), kw...)
     end
-    return invoke(SymbolicUtils.Term{T}, Tuple{Any, Any}, d, args; kw...)
+    return invoke(SymbolicUtils.Term{T}, Tuple{Any, Any}, d, args; shape, kw...)
 end
 
 Base.nameof(::NDPartialDerivative) = :NDPartialDerivative
@@ -126,6 +162,7 @@ end
 
 output_symtype(::Type{<:NDInterpolation{N_in, N_out}}) where {N_in, N_out} = N_out == 0 ? Real : Array{Real, N_out}
 output_symtype(T::Type{<:SymbolicUtils.FnType}) = SymbolicUtils.fntype_ret_type(T)
+output_symtype(::Type{InterpolationRef{T}}) where {T} = output_symtype(T)
 
 function SymbolicUtils.promote_symtype(::NDPartialDerivative, T::SymbolicUtils.TypeT, ::Vararg)
     return output_symtype(T)
@@ -137,7 +174,8 @@ function SymbolicUtils.promote_shape(d::NDPartialDerivative, ::SymbolicUtils.Sha
 end
 
 @register_derivative (interp::Symbolics.SymbolicCallable{<:NDInterpolation})(args...) I begin
-    partial_derivative(ntuple(Int ∘ isequal(I), Val{Nargs}()), interp.f)(interp.f, args...)
+    d = partial_derivative(ntuple(Int ∘ isequal(I), Val{Nargs}()), interp.f)
+    d(interpolation_argument(interp.f), args...)
 end
 
 @register_derivative (d::NDPartialDerivative)(args...) I begin

@@ -193,3 +193,40 @@ end
     f = build_function(dxy, x, y; expression = Val{false})
     @test f(a, b) ≈ 5
 end
+
+@testset "Symbolic array component binding orders" begin
+    grid = [0.0, 1.0]
+    polynomial(a, b) = 3 + 7a - 4b - 10a * b
+    data = zeros(2, 2, 2)
+    data[:, :, 2] .= polynomial.(grid, grid')
+    dims = (LinearInterpolationDimension(grid), LinearInterpolationDimension(grid))
+    table = NDInterpolation(data, dims)
+    a, b = 0.4, 0.6
+    point = Dict(x => a, y => b)
+    evaluate(ex) = Symbolics.value(substitute(ex, point; fold = Val(true)))
+
+    @testset "Mixed derivative before and after binding" begin
+        @variables (q::NDInterpolation)(..)[1:2]
+        binding = Dict(q => table)
+        component = q(x, y)[2]
+        dx_bound_first = Symbolics.derivative(substitute(component, binding), x)
+        dx = Symbolics.derivative(component, x)
+        dx_bound_second = substitute(dx, binding)
+        @test evaluate(dx_bound_first) ≈ 7 - 10b
+        @test evaluate(dx_bound_second) ≈ 7 - 10b
+        @test evaluate(Symbolics.derivative(dx_bound_first, y)) ≈ -10
+        @test evaluate(Symbolics.derivative(dx_bound_second, y)) ≈ -10
+        @test evaluate(substitute(Symbolics.derivative(dx, y), binding)) ≈ -10
+    end
+
+    @testset "Concrete derivative shape without declared axes" begin
+        @variables (q::NDInterpolation)(..)::Vector{Real}
+        binding = Dict(q => table)
+        component = q(x, y)[2]
+        dx_bound_first = Symbolics.derivative(substitute(component, binding), x)
+        dx_bound_second = substitute(Symbolics.derivative(component, x), binding)
+        @test size(SU.arguments(unwrap(dx_bound_first))[1]) == (2,)
+        @test size(SU.arguments(unwrap(dx_bound_second))[1]) == (2,)
+        @test evaluate(dx_bound_second) ≈ 7 - 10b
+    end
+end
