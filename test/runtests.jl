@@ -8,7 +8,7 @@ function activate_gpu_env()
 end
 
 function activate_qa_env()
-    Pkg.activate("qa")
+    Pkg.activate(joinpath(@__DIR__, "qa"))
     Pkg.develop(PackageSpec(path = dirname(@__DIR__)))
     return Pkg.instantiate()
 end
@@ -22,7 +22,7 @@ elseif GROUP == "Extensions"
     @run_package_tests filter = ti -> any(endswith(ti.filename, file) for file in extension_files)
 elseif GROUP == "QA"
     activate_qa_env()
-    @run_package_tests filter = ti -> contains(ti.filename, r"test_qa_")
+    include("qa/runtests.jl")
 elseif GROUP == "GPU"
     activate_gpu_env()
     # TODO: Add GPU tests
