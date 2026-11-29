@@ -50,7 +50,7 @@ function _interpolate!(
         return if any(i -> !isempty(searchsorted(A.interp_dims[i].t, t[i])), 1:N_in)
             typed_nan(out)
         else
-            out
+            make_zero!!(out)
         end
     end
     idx = ntuple(
@@ -58,7 +58,7 @@ function _interpolate!(
     if iszero(N_out)
         out = A.u[idx...]
     else
-        out .= A.u[idx...]
+        out .= view(A.u, idx..., ..)
     end
     return out
 end

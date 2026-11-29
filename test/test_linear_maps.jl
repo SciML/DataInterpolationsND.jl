@@ -13,6 +13,22 @@ using NDInterpolations
     @test LinearMap(interp, Val(:unstructured)) * vec(u) ≈ [5.0, 9.0, 11.0]
 end
 
+@testset "Unstructured 2D B-spline first derivative" begin
+    f(x, y) = 1 + 2x + 3y + 4x * y
+    x, y = [0.0, 2.0], [0.0, 4.0]
+    x_eval, y_eval = [0.25, 1.0, 1.75], [3.0, 1.0, 2.0]
+    derivative_orders = (1, 0)
+    dims = (
+        BSplineInterpolationDimension(x, 1; t_eval = x_eval, max_derivative_order_eval = 1),
+        BSplineInterpolationDimension(y, 1; t_eval = y_eval)
+    )
+    u = f.(x, transpose(y))
+    interp = NDInterpolation(u, dims)
+    expected = 2 .+ 4 .* y_eval
+    @test eval_unstructured(interp; derivative_orders) ≈ expected
+    @test LinearMap(interp, Val(:unstructured); derivative_orders) * vec(u) ≈ expected
+end
+
 @testset "Point evaluation with a matrix payload" begin
     u = reshape(collect(1.0:8.0), 2, 2, 2)
     interp = NDInterpolation(u, LinearInterpolationDimension([0.0, 2.0]))
@@ -46,4 +62,26 @@ end
     @test mul!(dest, map', rhs) ≈ expected
     fill!(dest, NaN)
     @test mul!(dest, map', rhs) ≈ expected
+end
+
+@testset "Vanishing grid derivative with $(ndims(u) - 1) payload dimensions" for u in (
+    [1.0, 2.0], reshape(collect(1.0:8.0), 2, 2, 2))
+    dim = LinearInterpolationDimension([0.0, 2.0]; t_eval = [0.5, 1.5])
+    interp = NDInterpolation(u, dim)
+    map = LinearMap(interp, Val(:grid); derivative_orders = (2,))
+    expected = zeros(length(u))
+    rhs = ones(length(u))
+    @test map * vec(u) == expected
+    @test map' * rhs == expected
+    @test mul!(fill(NaN, length(u)), map', rhs) == expected
+end
+
+@testset "Grid adjoint with integer RHS" begin
+    dim = LinearInterpolationDimension([0.0, 2.0]; t_eval = [0.5, 1.5])
+    interp = NDInterpolation(zeros(2), dim)
+    map = LinearMap(interp, Val(:grid))
+    rhs = [1, 2]
+    expected = [1.25, 1.75]
+    @test map' * rhs == expected
+    @test mul!(zeros(2), map', rhs) == expected
 end

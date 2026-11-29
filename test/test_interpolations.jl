@@ -76,6 +76,25 @@ end
     test_analytic(itp, f)
 end
 
+@testset "Constant interpolation with a matrix payload" begin
+    u = reshape(collect(1.0:12.0), 3, 2, 2)
+    interp = NDInterpolation(u, ConstantInterpolationDimension([0.0, 1.0, 2.0]))
+    @test interp(0.25) == [1.0 7.0; 4.0 10.0]
+
+    dest = fill(42.0, 2, 2)
+    @test interp(dest, 0.25; derivative_orders = (1,)) == zeros(2, 2)
+    @test all(isnan, interp(1.0; derivative_orders = (1,)))
+end
+
+@testset "Unstructured point count in dimension $dim" for dim in 1:3
+    dims = ntuple(3) do i
+        t_eval = i == dim ? [0.25, 0.75] : [0.25]
+        LinearInterpolationDimension([0.0, 1.0]; t_eval)
+    end
+    interp = NDInterpolation(ones(2, 2, 2), dims)
+    @test_throws AssertionError eval_unstructured!(zeros(1), interp)
+end
+
 @testset "BSpline Interpolation" begin
     test_globally_constant(
         BSplineInterpolationDimension, args1 = (2,), args2 = (3,),

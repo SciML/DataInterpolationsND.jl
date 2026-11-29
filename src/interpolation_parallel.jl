@@ -38,7 +38,7 @@ function eval_unstructured!(
 ) where {N_in}
     validate_derivative_orders(derivative_orders, interp; multi_point = true)
     backend = get_backend(out)
-    @assert all(i -> length(interp.interp_dims[i].t_eval) == size(out, 1), N_in) "The t_eval of all interpolation dimensions must have the same length as the first dimension of out."
+    @assert all(i -> length(interp.interp_dims[i].t_eval) == size(out, 1), 1:N_in) "The t_eval of all interpolation dimensions must have the same length as the first dimension of out."
     @assert size(out)[2:end]==get_output_size(interp) "The size of the last N_out dimensions of out must be the same as the output size of the interpolation."
     eval_kernel(backend)(
         out,
