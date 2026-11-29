@@ -99,4 +99,36 @@ end
     @test mul!(zeros(Float32, length(u)), map_grid', rhs) ≈ vec(expected)
     eval_grid!(reshape(rhs, 1, 1, 1), interp; adjoint = true)
     @test u ≈ expected
+    @test map_grid * ones(Float32, length(u)) ≈ Float32[1]
+end
+
+@testset "Linear grid weights on a subnormal interval" begin
+    width = 1.0f-39
+    dim = LinearInterpolationDimension(Float32[0, width]; t_eval = [width / 2])
+    u = Float32[2, 4]
+    interp = NDInterpolation(u, dim)
+    map_grid = LinearMap(interp, Val(:grid))
+
+    @test eval_grid(interp) ≈ Float32[3]
+    @test map_grid * u ≈ Float32[3]
+    @test mul!(zeros(Float32, 2), map_grid', [2.0]) ≈ ones(Float32, 2)
+    @test isapprox(mul!(zeros(2), map_grid', Float32[2]), ones(2); rtol = 2e-6)
+end
+
+@testset "Linear evaluation with a wider destination type" begin
+    width = floatmax(Float32)
+    dim = LinearInterpolationDimension([-width, width]; t_eval = Float32[0])
+    interp = NDInterpolation(Float32[2, 4], dim)
+    @test eval_grid!(zeros(1), interp) == [3.0]
+    @test eval_unstructured!(zeros(1), interp) == [3.0]
+end
+
+@testset "Unsupported grid adjoint preserves the destination" begin
+    dim = ConstantInterpolationDimension([0.0, 1.0]; t_eval = [0.25])
+    u = [2.0, 4.0]
+    map_grid = LinearMap(NDInterpolation(u, dim), Val(:grid))
+    dest = [3.0, 5.0]
+    @test map_grid * u == [2.0]
+    @test_throws ErrorException mul!(dest, map_grid', [1.0])
+    @test dest == [3.0, 5.0]
 end

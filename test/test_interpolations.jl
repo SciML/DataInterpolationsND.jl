@@ -1,6 +1,38 @@
+using Adapt: @adapt_structure
 using NDInterpolations: AbstractInterpolationDimension, EmptyCache
 using NDInterpolations
 using Random
+
+struct OffsetPayloadArray{T, N, A <: AbstractArray{T, N}} <: AbstractArray{T, N}
+    data::A
+    offsets::NTuple{N, Int}
+end
+
+@adapt_structure OffsetPayloadArray
+
+Base.parent(a::OffsetPayloadArray) = a.data
+Base.size(a::OffsetPayloadArray) = size(parent(a))
+function Base.axes(a::OffsetPayloadArray)
+    map(axes(parent(a)), a.offsets) do axis, offset
+        Base.IdentityUnitRange((first(axis) + offset):(last(axis) + offset))
+    end
+end
+function Base.similar(a::OffsetPayloadArray, ::Type{T}, dims::Dims) where {T}
+    similar(parent(a), T, dims)
+end
+
+@inline function Base.getindex(a::OffsetPayloadArray{T, N}, I::Vararg{Int, N}) where {T, N}
+    @boundscheck checkbounds(a, I...)
+    return @inbounds parent(a)[map(-, I, a.offsets)...]
+end
+
+@inline function Base.setindex!(
+        a::OffsetPayloadArray{T, N}, value, I::Vararg{Int, N}
+) where {T, N}
+    @boundscheck checkbounds(a, I...)
+    @inbounds parent(a)[map(-, I, a.offsets)...] = value
+    return a
+end
 
 function test_globally_constant(
         ID::Type{<:AbstractInterpolationDimension}; args1 = (), args2 = (), kwargs1 = (),
@@ -84,6 +116,34 @@ end
     dest = fill(42.0, 2, 2)
     @test interp(dest, 0.25; derivative_orders = (1,)) == zeros(2, 2)
     @test all(isnan, interp(1.0; derivative_orders = (1,)))
+end
+
+@testset "Constant payload axis $dim offset on source = $offset_source" for dim in 1:2,
+    offset_source in (false, true)
+
+    payload_size = ntuple(i -> i == dim ? 1 : 2, 2)
+    offsets = ntuple(i -> i == dim ? -1 : 0, 2)
+    u = reshape(collect(1.0:6.0), 3, payload_size...)
+    axis = ConstantInterpolationDimension([0.0, 1.0, 2.0]; t_eval = [0.25, 2.0])
+    interp = NDInterpolation(
+        offset_source ? OffsetPayloadArray(u, (0, offsets...)) : u, axis)
+    point = zeros(payload_size)
+    values = zeros(2, payload_size...)
+    point_out = offset_source ? point : OffsetPayloadArray(point, offsets)
+    values_out = offset_source ? values : OffsetPayloadArray(values, (0, offsets...))
+    expected_point = reshape([1.0, 4.0], payload_size)
+    expected_values = reshape([1.0 4.0; 3.0 6.0], size(values))
+
+    @test parent(interp(point_out, 0.25)) == expected_point
+    @test parent(eval_grid!(values_out, interp)) == expected_values
+    fill!(values, NaN)
+    @test parent(eval_unstructured!(values_out, interp)) == expected_values
+
+    if offset_source
+        @test interp(0.25) == expected_point
+        @test eval_grid(interp) == expected_values
+        @test eval_unstructured(interp) == expected_values
+    end
 end
 
 @testset "Unstructured point count in dimension $dim" for dim in 1:3

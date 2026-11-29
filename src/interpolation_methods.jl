@@ -1,3 +1,26 @@
+linear_difference(::Type{T}, a, b) where {T} = T(a) - T(b)
+# Keep the distance between nearby integer coordinates before converting to floating point.
+linear_difference(::Type{T}, a::Integer, b::Integer) where {T} = T(widen(a) - widen(b))
+
+function linear_weights(
+        A::NDInterpolation{N_in}, t, idx, derivative_orders, ::Type{T}
+) where {N_in, T}
+    weight_type = promote_type(output_type(A, t), T)
+    return ntuple(Val(N_in)) do i
+        knots = A.interp_dims[i].t
+        left, right = knots[idx[i]], knots[idx[i] + 1]
+        width = linear_difference(weight_type, right, left)
+        if iszero(derivative_orders[i])
+            return (
+                linear_difference(weight_type, right, t[i]) / width,
+                linear_difference(weight_type, t[i], left) / width
+            )
+        end
+        slope = one(width) / width
+        return (-slope, slope)
+    end
+end
+
 function _interpolate!(
         out,
         A::NDInterpolation{N_in, N_out, ID},
@@ -9,25 +32,11 @@ function _interpolate!(
     out = make_zero!!(out)
     any(>(1), derivative_orders) && return out
 
-    tᵢ = ntuple(i -> A.interp_dims[i].t[idx[i]], N_in)
-    tᵢ₊₁ = ntuple(i -> A.interp_dims[i].t[idx[i] + 1], N_in)
-
-    # Size of the (hyper)rectangle `t` is in
-    t_vol = one(eltype(tᵢ))
-    for (t₁, t₂) in zip(tᵢ, tᵢ₊₁)
-        t_vol *= t₂ - t₁
-    end
+    weights = linear_weights(A, t, idx, derivative_orders, eltype(out))
 
     # Loop over the corners of the (hyper)rectangle `t` is in
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
-        c = eltype(out)(inv(t_vol))
-        for (t_, right_point, d, t₁, t₂) in zip(t, I, derivative_orders, tᵢ, tᵢ₊₁)
-            c *= if right_point
-                iszero(d) ? t_ - t₁ : one(t_)
-            else
-                iszero(d) ? t₂ - t_ : -one(t_)
-            end
-        end
+        c = prod(i -> weights[i][1 + I[i]], 1:N_in)
         J = (ntuple(i -> idx[i] + I[i], N_in)..., ..)
         if iszero(N_out)
             out += c * A.u[J...]
@@ -58,8 +67,9 @@ function _interpolate!(
     if iszero(N_out)
         out = A.u[idx...]
     else
-        for component in CartesianIndices(out)
-            out[component] = A.u[idx..., Tuple(component)...]
+        source_indices = CartesianIndices(ntuple(i -> axes(A.u, N_in + i), N_out))
+        for (source_index, dest_index) in zip(source_indices, CartesianIndices(out))
+            out[dest_index] = A.u[idx..., Tuple(source_index)...]
         end
     end
     return out
