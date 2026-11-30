@@ -15,35 +15,34 @@ const DERIVATIVE_ORDERS = (
     ((0, 0, 0), (0, 1, 0), (1, 0, 1), (1, 1, 1)),
 )
 
-if !CUDA.functional()
-    @info "CUDA is not functional, skipping the GPU tests"
-    @test_skip false
-else
-    CUDA.allowscalar(false)
+# A GPU job without CUDA must fail; no silent skip is permitted.
+CUDA.functional(true) || error("GPU test group requires functional CUDA")
+CUDA.allowscalar(false)
+include("../device_cases.jl")
+device_batch_cases(CuArray)
 
-    @testset "$(N_in)D cubic BSpline" for N_in in 1:3
-        rng = Xoshiro(N_in)
-        bounds = ((0.0, 1.0), (-2.0, 3.0), (1.0, 4.5))[1:N_in]
-        dims = map(bounds) do (lo, hi)
-            # Non-uniform knots on [lo, hi]
-            t = sort!(lo .+ (hi - lo) .* rand(rng, 7))
-            t[1], t[end] = lo, hi
-            BSplineInterpolationDimension(t, 3)
-        end
-        itp = NDInterpolation(rand(rng, map(get_n_basis_functions, dims)...), dims)
-        # Random points in range, every knot, and one out-of-range point
-        ts = map(bounds, dims) do (lo, hi), dim
-            vcat(lo .+ (hi - lo) .* rand(rng, 1000), dim.t, hi + (hi - lo) / 10)
-        end
+@testset "$(N_in)D cubic BSpline" for N_in in 1:3
+    rng = Xoshiro(N_in)
+    bounds = ((0.0, 1.0), (-2.0, 3.0), (1.0, 4.5))[1:N_in]
+    dims = map(bounds) do (lo, hi)
+        # Non-uniform knots on [lo, hi]
+        t = sort!(lo .+ (hi - lo) .* rand(rng, 7))
+        t[1], t[end] = lo, hi
+        BSplineInterpolationDimension(t, 3)
+    end
+    itp = NDInterpolation(rand(rng, map(get_n_basis_functions, dims)...), dims)
+    # Random points in range, every knot, and one out-of-range point
+    ts = map(bounds, dims) do (lo, hi), dim
+        vcat(lo .+ (hi - lo) .* rand(rng, 1000), dim.t, hi + (hi - lo) / 10)
+    end
 
-        itp_gpu = adapt(CuArray, itp)
-        ts_gpu = map(CuArray, ts)
-        for derivative_orders in DERIVATIVE_ORDERS[N_in]
-            out_gpu = evaluate.(Ref(itp_gpu), Ref(derivative_orders), ts_gpu...)
-            out_cpu = evaluate.(Ref(itp), Ref(derivative_orders), ts...)
-            # The NVPTX back-end contracts multiply-add pairs into FMA instructions, which
-            # the CPU does not, so the results can differ in the last bits.
-            @test maximum(abs, Array(out_gpu) - out_cpu) ≤ 64 * eps(maximum(abs, out_cpu))
-        end
+    itp_gpu = adapt(CuArray, itp)
+    ts_gpu = map(CuArray, ts)
+    for derivative_orders in DERIVATIVE_ORDERS[N_in]
+        out_gpu = evaluate.(Ref(itp_gpu), Ref(derivative_orders), ts_gpu...)
+        out_cpu = evaluate.(Ref(itp), Ref(derivative_orders), ts...)
+        # The NVPTX back-end contracts multiply-add pairs into FMA instructions, which
+        # the CPU does not, so the results can differ in the last bits.
+        @test maximum(abs, Array(out_gpu) - out_cpu) ≤ 64 * eps(maximum(abs, out_cpu))
     end
 end

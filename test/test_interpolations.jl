@@ -168,3 +168,29 @@ allocations(itp, derivative_orders, t) = @allocated evaluate(itp, derivative_ord
         end
     end
 end
+
+@testset "In-place CPU batch allocation budget" begin
+    bytes_grid(out, itp) = @allocated eval_grid!(out, itp)
+    bytes_points(out, itp) = @allocated eval_unstructured!(out, itp)
+    allocations = Tuple{Int, Int}[]
+    for n in (256, 512)
+        t = [0.0, 0.5, 1.0]
+        q = collect(range(-0.125, 1.125; length = n))
+        dim = LinearInterpolationDimension(t; t_eval = q)
+        itp = NDInterpolation([1 + 2x + 4y for x in t, y in t], (dim, dim))
+        grid = zeros(n, n)
+        points = zeros(n)
+        eval_grid!(grid, itp)
+        eval_unstructured!(points, itp)
+        @test grid ≈ [1 + 2x + 4y for x in q, y in q]
+        @test points ≈ 1 .+ 6q
+        bytes_grid(grid, itp)
+        bytes_points(points, itp)
+        bg, bp = bytes_grid(grid, itp), bytes_points(points, itp)
+        @test bg <= 16384
+        @test bp <= 1024
+        push!(allocations, (bg, bp))
+    end
+    @test allocations[2][1] <= allocations[1][1] + 1024
+    @test allocations[2][2] <= allocations[1][2] + 1024
+end

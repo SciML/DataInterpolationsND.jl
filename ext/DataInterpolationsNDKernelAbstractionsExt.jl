@@ -12,10 +12,10 @@ function DataInterpolationsND.execution_backend(array::AbstractArray)
     return backend isa KernelAbstractions.CPU ? CPUBackend() : backend
 end
 
-function DataInterpolationsND.evaluate_batch!(backend::KernelAbstractions.Backend, out, interp, derivative_orders, grid)
+function DataInterpolationsND.evaluate_batch!(backend::KernelAbstractions.Backend, out, interp, derivative_orders, mode::Val{grid}) where {grid}
     N_in = length(interp.interp_dims)
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
-    eval_kernel(backend)(out, interp, derivative_orders, Val(grid); ndrange = dims)
+    eval_kernel(backend)(out, interp, derivative_orders, mode; ndrange = dims)
     synchronize(backend)
     return out
 end
