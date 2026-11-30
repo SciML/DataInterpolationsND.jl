@@ -102,9 +102,12 @@ function eval_grid!(
     return out
 end
 
+# Do not constify the interpolation inside the kernel: adapting this wrapper
+# rebuilds it through validating constructors and computes tuple element types,
+# which requires the Julia runtime on CUDA (especially for different degrees).
 @kernel function eval_kernel(
         out,
-        @Const(A),
+        A,
         derivative_orders,
         eval_grid
     )
