@@ -2,7 +2,9 @@ using SciMLTesting, DataInterpolationsND, Test
 
 # ExplicitImports only sees an extension module once its triggers are loaded, so the
 # weakdeps have to be brought in here for the extensions to be checked.
-using ForwardDiff, SymbolicUtils, Symbolics
+using ForwardDiff, KernelAbstractions, SymbolicUtils, Symbolics
+
+@test Base.get_extension(DataInterpolationsND, :DataInterpolationsNDKernelAbstractionsExt) !== nothing
 
 run_qa(
     DataInterpolationsND;
@@ -20,9 +22,21 @@ run_qa(
                 # DataInterpolationsND's own internal helpers, reached from its own
                 # extension modules.
                 :get_output_size, :search_value,
+                :execution_backend, :evaluate_batch!, :expand_knot_vector!,
+                :set_eval_idx!, :set_basis_function_eval!,
+                # Use Julia's array alias analysis before scheduling concurrent writes.
+                :mightalias,
                 # ForwardDiff: Dual and its primal accessor are not marked public;
                 # keep them allowed until ForwardDiff declares them public.
                 :Dual, :value,
+            ),
+        ),
+        all_explicit_imports_are_public = (;
+            # Private backend dispatch and per-point routines shared with the
+            # KernelAbstractions extension.
+            ignore = (
+                :CPUBackend, :evaluate_point!, :expand_knot_vector_point!,
+                :set_eval_idx_point!, :set_basis_function_eval_point!,
             ),
         ),
     ),
