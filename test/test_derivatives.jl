@@ -170,3 +170,19 @@ end
         end
     end
 end
+
+@testset "Promoted differences and high order" begin
+    for u in (UInt8[10, 0], Int8[100, -100], UInt64[10, 0], Float32[3.0e38, -3.0e38])
+        knots = eltype(u) == Float32 ? [0.0, 1.0e38] : [0.0, 1.0]
+        dim = BSplineInterpolationDimension(knots, 1; t_eval = [knots[2] / 2], max_derivative_order_eval = 1)
+        itp = NDInterpolation(u, dim)
+        expected = (Float64(u[2]) - Float64(u[1])) / knots[2]
+        @test itp(knots[2] / 2; derivative_orders = (1,)) ≈ expected
+        out = zeros(1)
+        @test only(eval_grid!(out, itp; derivative_orders = (1,))) ≈ expected
+    end
+    # x^20 has only its last Bernstein coefficient nonzero. This exercises
+    # differencing beyond the small orders used by the numerical accuracy tests.
+    itp = NDInterpolation([zeros(20); 1.0], BSplineInterpolationDimension([0.0, 1.0], 20))
+    @test itp(0.5; derivative_orders = (20,)) ≈ Float64(factorial(big(20)))
+end

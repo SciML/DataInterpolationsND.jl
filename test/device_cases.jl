@@ -1,0 +1,58 @@
+# The same public setup and evaluation cases run on KA CPU and CUDA. The expected
+# values are analytic, rather than copies of another interpolation evaluation.
+function device_cases(to)
+    @testset "Device spline setup and derivatives" begin
+        knots = [0.0, 1.0]
+        q = [0.125, 0.375, 0.75]
+        # x^3 * y^2 in the tensor Bernstein basis.
+        u = zeros(4, 3)
+        u[4, 3] = 1
+        dims = (
+            BSplineInterpolationDimension(to(knots), 3; t_eval = to(q), max_derivative_order_eval = 4),
+            BSplineInterpolationDimension(to(knots), 2; t_eval = to(q), max_derivative_order_eval = 3),
+        )
+        @test Array(dims[1].knots_all) == [0, 0, 0, 0, 1, 1, 1, 1]
+        @test Array(dims[1].idx_eval) == fill(4, 3)
+        @test vec(sum(Array(dims[1].basis_function_eval)[:, :, 1]; dims = 2)) ≈ ones(3)
+        for vector_output in (false, true)
+            data = vector_output ? cat(u, 2u; dims = 3) : u
+            itp = NDInterpolation(to(data), dims)
+            for orders in ((0, 0), (1, 0), (3, 0), (0, 2), (1, 1), (3, 2), (4, 0), (0, 3))
+                a, b = orders
+                f(x, y) = a > 3 || b > 2 ? 0.0 :
+                    factorial(3) / factorial(3 - a) * x^(3 - a) *
+                    factorial(2) / factorial(2 - b) * y^(2 - b)
+                grid = [f(x, y) for x in q, y in q]
+                points = [f(x, y) for (x, y) in zip(q, q)]
+                expected_grid = vector_output ? cat(grid, 2grid; dims = 3) : grid
+                expected_points = vector_output ? hcat(points, 2points) : points
+                out = to(zeros(size(expected_grid)))
+                @test eval_grid!(out, itp; derivative_orders = orders) === out
+                @test Array(out) ≈ expected_grid
+                out = to(zeros(size(expected_points)))
+                @test eval_unstructured!(out, itp; derivative_orders = orders) === out
+                @test Array(out) ≈ expected_points
+            end
+        end
+    end
+    return @testset "Device bilinear and vector batches" begin
+        t = [0.0, 1.0]
+        q = [0.25, 0.5, 0.75]
+        f(x, y) = 1 + 2x + 4y + 8x * y
+        u = [f(x, y) for x in t, y in t]
+        for constructor in (LinearInterpolationDimension, t -> BSplineInterpolationDimension(t, 1; t_eval = to(q), max_derivative_order_eval = 1))
+            dims = constructor === LinearInterpolationDimension ?
+                ntuple(_ -> constructor(to(t); t_eval = to(q)), 2) :
+                ntuple(_ -> constructor(to(t)), 2)
+            for data in (u, cat(u, 2u; dims = 3))
+                itp = NDInterpolation(to(data), dims)
+                grid = [f(x, y) for x in q, y in q]
+                points = f.(q, q)
+                @test Array(eval_grid(itp)) ≈ (ndims(data) == 2 ? grid : cat(grid, 2grid; dims = 3))
+                @test Array(eval_unstructured(itp)) ≈ (ndims(data) == 2 ? points : hcat(points, 2points))
+                mixed = Array(eval_grid(itp; derivative_orders = (1, 1)))
+                @test mixed ≈ (ndims(data) == 2 ? fill(8.0, 3, 3) : cat(fill(8.0, 3, 3), fill(16.0, 3, 3); dims = 3))
+            end
+        end
+    end
+end

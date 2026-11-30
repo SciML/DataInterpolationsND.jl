@@ -159,9 +159,10 @@ function _interpolate_derivative!(
             )
         )
         B_product = prod(
-            dim_in -> iszero(derivative_orders[dim_in]) ? weights[dim_in][I[dim_in]] :
-                one(eltype(weights[dim_in])),
-            1:N_in
+            ntuple(Val(N_in)) do dim_in
+                iszero(derivative_orders[dim_in]) ? weights[dim_in][I[dim_in]] :
+                    one(eltype(weights[dim_in]))
+            end
         )
         cp_index = ntuple(dim_in -> idx[dim_in] + I[dim_in] - degrees[dim_in] - 1, N_in)
         if iszero(N_out)

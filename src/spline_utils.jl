@@ -109,11 +109,11 @@ function get_basis_function_values(
             derivative_order > 1 && return ntuple(_ -> _zero, degree_plus_1)
             edge = boundary + zero(t)
             if derivative_order == 1
-                slope = _compute_basis_function_values(
+                derivative_weights = _compute_basis_function_values(
                     basis_function_values, knots_all, edge, idx, degree, 1, degree_plus_2,
                     reduce_degree
                 )
-                return _drop_last(slope)
+                return _drop_last(derivative_weights)
             end
             slope = _compute_basis_function_values(
                 basis_function_values, knots_all, edge, idx, degree, 1, degree_plus_2, false
@@ -314,65 +314,42 @@ end
 # This is O(p * k) work per dimension, and no temporaries other than tuples of length p + 1.
 # Values are converted to `T` before differencing, so that integer control points do not wrap
 # around and small float types do not overflow.
-@inline function differenced_contraction(
-        A::NDInterpolation{N_in},
+# Unroll the dimension recursion so inference sees each local control-net shape.
+# Runtime recursion through growing index tuples loses specialization for mixed
+# degrees in three or more dimensions (and cannot be compiled for a GPU).
+@generated function differenced_contraction(
+        A::NDInterpolation{N_in, N_out, ID, C, U, Dims},
         idx::NTuple{N_in, <:Integer},
         cp_index::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, Int},
         weights,
         out_index::Tuple,
         ::Type{T}
-    ) where {N_in, T}
-    return _differenced_contraction(
-        A.u, A.interp_dims, idx, cp_index, derivative_orders, weights, out_index, T, Val(N_in), ()
-    )
-end
-
-# Contract along dimension `d`, with the indices of the dimensions above `d` given by `i_tail`
-@inline function _differenced_contraction(
-        u, interp_dims, idx, cp_index, derivative_orders, weights, out_index, ::Type{T},
-        ::Val{d}, i_tail
-    ) where {T, d}
-    if iszero(derivative_orders[d])
-        return local_control_point(
-            u, interp_dims, idx, cp_index, derivative_orders, weights, out_index, T, Val(d - 1),
-            (cp_index[d], i_tail...)
-        )
+    ) where {N_in, N_out, ID, C, U, Dims, T}
+    function contraction(d, tail)
+        d == 0 && return :(convert(T, A.u[$(tail...), out_index...]))
+        degree = Dims.parameters[d].parameters[end]
+        first_index = :(idx[$d] - $degree)
+        fixed = contraction(d - 1, [:(cp_index[$d]); tail])
+        local_values = [contraction(d - 1, [:($first_index + $(j - 1)); tail]) for j in 1:(degree + 1)]
+        control_tuple = Expr(:tuple, local_values...)
+        return quote
+            if iszero(derivative_orders[$d])
+                $fixed
+            else
+                control_points = $control_tuple
+                contract_differenced(
+                    control_points, A.interp_dims[$d].knots_all, $first_index,
+                    $degree, derivative_orders[$d], weights[$d], T
+                )
+            end
+        end
     end
-    degree = interp_dims[d].degree
-    i_first = idx[d] - degree
-    control_points = ntuple(degree + 1) do j
-        i = (i_first + j - 1, i_tail...)
-        local_control_point(
-            u, interp_dims, idx, cp_index, derivative_orders, weights, out_index, T, Val(d - 1), i
-        )
-    end
-    return contract_differenced(
-        control_points, interp_dims[d].knots_all, i_first, degree, derivative_orders[d],
-        weights[d], T
-    )
-end
-
-# The local control point with index `i`: a control point of the interpolation for `d = 0`,
-# otherwise the contraction over the dimensions up to `d`
-@inline function local_control_point(
-        u, interp_dims, idx, cp_index, derivative_orders, weights, out_index, ::Type{T}, ::Val{0},
-        i
-    ) where {T}
-    return convert(T, u[i..., out_index...])
-end
-
-@inline function local_control_point(
-        u, interp_dims, idx, cp_index, derivative_orders, weights, out_index, ::Type{T}, ::Val{d},
-        i
-    ) where {T, d}
-    return _differenced_contraction(
-        u, interp_dims, idx, cp_index, derivative_orders, weights, out_index, T, Val(d), i
-    )
+    return contraction(N_in, Any[])
 end
 
 # Difference the local control points `derivative_order` times and contract them with `weights`
-function contract_differenced(
+@inline function contract_differenced(
         control_points::Tuple, knots, i_first, degree, derivative_order, weights, ::Type{T}
     ) where {T}
     for r in 1:derivative_order
@@ -387,9 +364,9 @@ end
 
 # One step of the recursion for the control points of the `r`-th derivative. The entry `j`
 # corresponds to the control point with index `i_first + j - 1`, the first `r` entries are unused.
-function difference_control_points(control_points::Tuple, knots, i_first, degree, r)
+@inline function difference_control_points(control_points::Tuple, knots, i_first, degree, r)
     q = degree - r + 1
-    return ntuple(length(control_points)) do j
+    return ntuple(Val(length(control_points))) do j
         P = control_points[j]
         j ≤ r && return P
         i = i_first + j - 1
