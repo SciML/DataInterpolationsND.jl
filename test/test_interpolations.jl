@@ -171,7 +171,8 @@ end
     @testset "Destination starts at $first_component" for first_component in (1, 2)
         storage = fill(10.0, 2, first_component + 1)
         cols = first_component:(first_component + 1)
-        dest = first_component == 1 ? storage : view(storage, :, Base.IdentityUnitRange(cols))
+        dest = first_component == 1 ? storage :
+               view(storage, :, Base.IdentityUnitRange(cols))
         interp = NDInterpolation(dest, dim)
         eval_grid!(rhs, interp; adjoint = true)
         expected = fill(10.0, size(storage))

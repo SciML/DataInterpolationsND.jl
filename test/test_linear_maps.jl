@@ -37,7 +37,9 @@ end
 end
 
 @testset "Grid adjoint with payload size $(payload_size), empty = $(empty_grid)" for payload_size in (
-        (), (2, 2)), empty_grid in (false, true)
+        (), (2, 2)),
+    empty_grid in (false, true)
+
     x_eval = empty_grid ? Float64[] : [0.5, 1.5]
     x_weights = empty_grid ? zeros(0, 2) : [0.75 0.25; 0.25 0.75]
     y_weights = [0.75 0.25; 0.5 0.5; 0.25 0.75]
