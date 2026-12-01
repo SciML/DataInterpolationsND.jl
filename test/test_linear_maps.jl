@@ -86,6 +86,18 @@ end
     @test mul!(zeros(2), map', rhs) == expected
 end
 
+@testset "Grid adjoint with Float16 weights and integer knots" begin
+    dims = ntuple(_ -> LinearInterpolationDimension([0, 256]; t_eval = Float16[128]), 2)
+    u = ones(Float16, 2, 2)
+    map_grid = LinearMap(NDInterpolation(u, dims), Val(:grid))
+    reference = fill(Float16(0.25), 1, 4)
+    rhs = ones(Float16, 1)
+
+    @test Matrix{Float16}(map_grid) == reference
+    @test map_grid * vec(u) == reference * vec(u) == Float16[1]
+    @test map_grid' * rhs == transpose(reference) * rhs
+end
+
 @testset "Grid adjoint with a wider RHS type" begin
     dims = map((1.0f20, 1.0f-20, 1.0f-20)) do width
         LinearInterpolationDimension(Float32[0, width]; t_eval = [width / 2])
@@ -101,7 +113,7 @@ end
     @test u ≈ expected
 end
 
-@testset "Grid adjoint on a subnormal interval with a wider accumulator" begin
+@testset "Linear grid map on a subnormal Float32 interval" begin
     width = 1.0f-39
     dim = LinearInterpolationDimension(Float32[0, width]; t_eval = [width / 2])
     u = Float32[2, 4]
@@ -110,6 +122,9 @@ end
 
     @test mul!(zeros(Float32, 2), map_grid', [2.0]) ≈ ones(Float32, 2)
     @test isapprox(mul!(zeros(2), map_grid', Float32[2]), ones(2); rtol = 2e-6)
+    @test map_grid' * Float32[2] ≈ ones(Float32, 2)
+    # The forward formula overflows when it forms the reciprocal in Float32.
+    @test_broken map_grid * u ≈ Float32[3]
 end
 
 @testset "Unsupported grid adjoint preserves the destination" begin

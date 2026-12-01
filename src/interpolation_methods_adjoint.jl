@@ -1,3 +1,10 @@
+function _adjoint_weight_parts(::Type{T}, value) where {T <: AbstractFloat}
+    fraction, exponent = frexp(float(value))
+    return T(fraction), exponent
+end
+
+_adjoint_weight_parts(::Type{T}, value) where {T} = (T(value), 0)
+
 function _interpolate_adjoint!(
         A::NDInterpolation{N_in, N_out, ID},
         out,
@@ -11,23 +18,31 @@ function _interpolate_adjoint!(
     tᵢ = ntuple(i -> A.interp_dims[i].t[idx[i]], N_in)
     tᵢ₊₁ = ntuple(i -> A.interp_dims[i].t[idx[i] + 1], N_in)
 
-    # Use the forward formula with the destination and RHS types in the accumulator.
     weight_type = promote_type(output_type(A, t), eltype(out))
-    t_vol = one(weight_type)
-    for (t₁, t₂) in zip(tᵢ, tᵢ₊₁)
-        t_vol *= t₂ - t₁
+    widths = map(tᵢ, tᵢ₊₁) do t₁, t₂
+        _adjoint_weight_parts(weight_type, t₂ - t₁)
     end
 
-    # Loop over the corners of the (hyper)rectangle `t` is in
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
-        c = weight_type(inv(t_vol))
-        for (t_, right_point, d, t₁, t₂) in zip(t, I, derivative_orders, tᵢ, tᵢ₊₁)
-            c *= if right_point
+        c = one(weight_type)
+        exponent = 0
+        for (t_, right_point, d, t₁, t₂, (width, width_exp)) in
+            zip(t, I, derivative_orders, tᵢ, tᵢ₊₁, widths)
+            numerator = if right_point
                 iszero(d) ? t_ - t₁ : one(t_)
             else
                 iszero(d) ? t₂ - t_ : -one(t_)
             end
+            if weight_type <: AbstractFloat
+                # Combine exponents so no single derivative factor has to fit in the weight type.
+                fraction, numerator_exp = _adjoint_weight_parts(weight_type, numerator)
+                c, coefficient_exp = frexp(c * (fraction / width))
+                exponent += numerator_exp - width_exp + coefficient_exp
+            else
+                c *= weight_type(numerator / width)
+            end
         end
+        weight_type <: AbstractFloat && (c = ldexp(c, exponent))
         J = ntuple(i -> idx[i] + I[i], N_in)
 
         if iszero(N_out)
