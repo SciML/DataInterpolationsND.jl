@@ -60,3 +60,11 @@ for n in (1024, 4096)
     @assert eval_unstructured!(out, itp) ≈ 1 .+ 2queries
     SUITE["batch"]["unstructured_$n"] = @benchmarkable eval_unstructured!($out, $itp)
 end
+for n in (256, 512)
+    queries = collect(range(0.0, 1.0; length = n))
+    dims = ntuple(_ -> LinearInterpolationDimension(t2; t_eval = queries), 2)
+    itp = NDInterpolation([1 + 2x + 4y for x in t2, y in t2], dims)
+    out = view(zeros(n + 2, n + 2), 2:(n + 1), 2:(n + 1))
+    @assert eval_grid!(out, itp) ≈ [1 + 2x + 4y for x in queries, y in queries]
+    SUITE["batch"]["view_$(n)x$(n)"] = @benchmarkable eval_grid!($out, $itp)
+end

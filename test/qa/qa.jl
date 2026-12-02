@@ -38,6 +38,8 @@ run_qa(
                 :Dual, :value,
                 # Base's experimental read-only wrapper preserves the scalar
                 # CPU input-load optimizations of KA's @Const.
+                # Storage-wrapper types used to prove independent CPU writes.
+                :ReshapedArray, :Slice,
                 :Experimental, :Const,
             ),
         ),

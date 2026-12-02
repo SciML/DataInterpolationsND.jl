@@ -29,7 +29,9 @@ Base.parent(a::WrappedBits) = a.data
 KernelAbstractions.get_backend(::WrappedBits) = CPU()
 
 @testset "Packed and wrapped destinations" begin
-    @test Threads.nthreads() >= 2
+    if Threads.nthreads() < 2
+        @test_skip Threads.nthreads() >= 2
+    end
     dim = ConstantInterpolationDimension([0.0, 1.0]; t_eval = ones(65538))
     itp = NDInterpolation([true, true], dim)
     for output in (falses(65538), view(falses(65538), :), WrappedBits(falses(65538)))
@@ -75,6 +77,10 @@ struct ShiftedOutput{T,N} <: AbstractArray{T,N}
 end
 Base.size(a::ShiftedOutput) = size(a.data)
 Base.axes(a::ShiftedOutput) = map(n -> 0:(n-1), size(a))
+Base.getindex(a::ShiftedOutput{T,N}, indices::Vararg{Int,N}) where {T,N} =
+    a.data[map(i -> i + 1, indices)...]
+Base.setindex!(a::ShiftedOutput{T,N}, value, indices::Vararg{Int,N}) where {T,N} =
+    (a.data[map(i -> i + 1, indices)...] = value)
 @testset "Reject offset axes before writes" begin
     dim = LinearInterpolationDimension([0.0, 1.0]; t_eval = [0.25, 0.75])
     itp = NDInterpolation([1.0, 2.0], dim)
@@ -82,5 +88,47 @@ Base.axes(a::ShiftedOutput) = map(n -> 0:(n-1), size(a))
         output = ShiftedOutput(fill(-99.0, 2))
         @test_throws ArgumentError evaluate!(output, itp)
         @test output.data == [-99.0, -99.0]
+    end
+end
+
+@testset "Independent destination writes" begin
+    independent = DataInterpolationsND.independent_writes
+    bits = falses(65538)
+    for output in (bits, view(bits, :), WrappedBits(bits), reinterpret(UInt8, zeros(UInt64, 2)),
+            view(zeros(2), [1, 1]), view(zeros(2), StepRangeLen(1, 0, 2)),
+            reshape(view(bits, :), 2, :), PermutedDimsArray(reshape(bits, 2, :), (2, 1)))
+        @test !independent(output)
+    end
+    dense = zeros(4, 4)
+    for output in (zeros(2), view(dense, :, 2:3), reshape(view(dense, :), 2, :),
+            PermutedDimsArray(dense, (2, 1)), view(PermutedDimsArray(dense, (2, 1)), 1:2, :))
+        @test independent(output)
+    end
+end
+
+@testset "Injective destination wrappers" begin
+    q = collect(range(0.0, 1.0; length = 256))
+    dim = LinearInterpolationDimension([0.0, 1.0]; t_eval = q)
+    itp = NDInterpolation([1.0 5.0; 3.0 7.0], (dim, dim))
+    for output in (view(zeros(258, 258), 2:257, 2:257),
+            PermutedDimsArray(zeros(256, 256), (2, 1)),
+            reshape(view(zeros(65536), :), 256, 256))
+        @test eval_grid!(output, itp) === output
+        @test output ≈ [1 + 2x + 4y for x in q, y in q]
+    end
+    for output in (view(zeros(258), 2:257), reshape(view(zeros(256), :), 256))
+        @test eval_unstructured!(output, itp) === output
+        @test output ≈ 1 .+ 6q
+    end
+end
+
+@testset "Small packed backend cost" begin
+    bits = falses(2)
+    @test DataInterpolationsND.execution_backend(bits) isa DataInterpolationsND.CPUBackend
+    itp = NDInterpolation([false, true], ConstantInterpolationDimension([0.0, 1.0]; t_eval = [0.0, 1.0]))
+    for evaluate! in (eval_grid!, eval_unstructured!)
+        evaluate!(bits, itp)
+        @test (@allocated evaluate!(bits, itp)) == 0
+        @test bits == [false, true]
     end
 end

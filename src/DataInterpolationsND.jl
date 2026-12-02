@@ -68,7 +68,7 @@ end
 # CPU work always uses the same loop implementations.
 struct CPUBackend end
 execution_backend(_) = CPUBackend()
-execution_backend(::Union{Array, AbstractRange}) = CPUBackend()
+execution_backend(::Union{Array, BitArray, AbstractRange}) = CPUBackend()
 
 include("extrapolation.jl")
 include("interpolation_dimensions.jl")

@@ -1,7 +1,9 @@
 [Core]
+num_threads = 2
 versions = ["lts", "1", "pre"]
 
 ["Core 32-bit"]
+num_threads = 2
 group = "Core"
 versions = ["1"]
 os = ["ubuntu-latest"]

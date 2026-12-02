@@ -133,6 +133,10 @@ end
 # Unknown wrappers (including wrappers around packed storage) stay serial.
 independent_writes(::AbstractArray) = false
 independent_writes(::Array) = true
+independent_writes(a::SubArray) = independent_writes(parent(a)) &&
+    all(index -> index isa Union{Int, AbstractUnitRange{Int}, Base.Slice}, parentindices(a))
+independent_writes(a::Base.ReshapedArray) = independent_writes(parent(a))
+independent_writes(a::PermutedDimsArray) = independent_writes(parent(a))
 
 function evaluate_cpu_batch!(out, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}) where {N_in, grid}
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
