@@ -2,11 +2,21 @@ using SciMLTesting, DataInterpolationsND, Test
 
 # ExplicitImports only sees an extension module once its triggers are loaded, so the
 # weakdeps have to be brought in here for the extensions to be checked.
-using ForwardDiff, SymbolicUtils, Symbolics
+using ForwardDiff, SymbolicUtils, Symbolics, KernelAbstractions
+
+@test Base.get_extension(DataInterpolationsND, :DataInterpolationsNDKernelAbstractionsExt) !== nothing
 
 run_qa(
     DataInterpolationsND;
     ei_kwargs = (;
+        all_explicit_imports_are_public = (;
+            # Only our own private backend interface is exempted; all other
+            # imported names remain subject to the public-name check.
+            ignore = (
+                :CPUBackend, :evaluate_point!, :expand_knot_vector_point!,
+                :set_eval_idx_point!, :set_basis_function_eval_point!,
+            ),
+        ),
         all_qualified_accesses_are_public = (;
             ignore = (
                 # SymbolicUtils: the hooks a callable must implement to participate in
@@ -20,9 +30,17 @@ run_qa(
                 # DataInterpolationsND's own internal helpers, reached from its own
                 # extension modules.
                 :get_output_size, :search_value,
+                # Private backend hooks shared with our own KA extension.
+                :execution_backend, :evaluate_batch!, :expand_knot_vector!,
+                :set_eval_idx!, :set_basis_function_eval!,
                 # ForwardDiff: Dual and its primal accessor are not marked public;
                 # keep them allowed until ForwardDiff declares them public.
                 :Dual, :value,
+                # Base's experimental read-only wrapper preserves the scalar
+                # CPU input-load optimizations of KA's @Const.
+                # Storage-wrapper types used to prove independent CPU writes.
+                :ReshapedArray, :Slice,
+                :Experimental, :Const,
             ),
         ),
     ),

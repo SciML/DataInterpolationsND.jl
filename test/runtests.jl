@@ -2,10 +2,12 @@ using SafeTestsets, SciMLTesting
 
 run_tests(;
     core = () -> begin
+        @safetestset "Optional KernelAbstractions" include("test_optional_dependency.jl")
         @safetestset "Extrapolation" include("test_extrapolation.jl")
         @safetestset "Interpolations" include("test_interpolations.jl")
         @safetestset "Derivatives" include("test_derivatives.jl")
         @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")
+        @safetestset "KA CPU backend" include("test_device_cpu.jl")
         @safetestset "Interface" include("test_interface.jl")
     end,
     groups = Dict(
@@ -14,4 +16,5 @@ run_tests(;
     ),
     qa = (; env = joinpath(@__DIR__, "qa"), body = joinpath(@__DIR__, "qa", "qa.jl")),
     all = ["Core"],
+    umbrellas = Dict("CPU" => ["Core", "Extensions", "QA"]),
 )
