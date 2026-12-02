@@ -36,8 +36,10 @@ function eval_unstructured!(
         interp::NDInterpolation{N_in};
         derivative_orders::NTuple{N_in, <:Integer} = ntuple(_ -> 0, N_in)
     ) where {N_in}
+    Base.require_one_based_indexing(out)
+    foreach(dim -> Base.require_one_based_indexing(dim.t_eval), interp.interp_dims)
     validate_derivative_orders(derivative_orders, interp; multi_point = true)
-    @assert all(i -> length(interp.interp_dims[i].t_eval) == size(out, 1), N_in) "The t_eval of all interpolation dimensions must have the same length as the first dimension of out."
+    @assert all(i -> length(interp.interp_dims[i].t_eval) == size(out, 1), 1:N_in) "The t_eval of all interpolation dimensions must have the same length as the first dimension of out."
     @assert size(out)[2:end] == get_output_size(interp) "The size of the last N_out dimensions of out must be the same as the output size of the interpolation."
     evaluate_batch!(execution_backend(out), out, interp, derivative_orders, Val(false))
     return out
@@ -79,8 +81,10 @@ function eval_grid!(
         interp::NDInterpolation{N_in};
         derivative_orders::NTuple{N_in, <:Integer} = ntuple(_ -> 0, N_in)
     ) where {N_in}
+    Base.require_one_based_indexing(out)
+    foreach(dim -> Base.require_one_based_indexing(dim.t_eval), interp.interp_dims)
     validate_derivative_orders(derivative_orders, interp; multi_point = true)
-    @assert all(i -> size(out, i) == length(interp.interp_dims[i].t_eval), N_in) "For the first N_in dimensions of out the length must match the t_eval of the corresponding interpolation dimension."
+    @assert all(i -> size(out, i) == length(interp.interp_dims[i].t_eval), 1:N_in) "For the first N_in dimensions of out the length must match the t_eval of the corresponding interpolation dimension."
     @assert size(out)[(N_in + 1):end] == get_output_size(interp) "The size of the last N_out dimensions of out must be the same as the output size of the interpolation."
     evaluate_batch!(execution_backend(out), out, interp, derivative_orders, Val(true))
     return out
@@ -125,11 +129,16 @@ function evaluate_batch!(::CPUBackend, out, interp, derivative_orders, mode::Val
     return evaluate_cpu_batch!(out, cpu_batch_input(interp), derivative_orders, mode)
 end
 
+# Only known storage with independent element writes may be threaded.
+# Unknown wrappers (including wrappers around packed storage) stay serial.
+independent_writes(::AbstractArray) = false
+independent_writes(::Array) = true
+
 function evaluate_cpu_batch!(out, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}) where {N_in, grid}
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
     indices = CartesianIndices(dims)
     # Keep small batches serial; large batches write disjoint output points.
-    if length(indices) >= 65536 && Threads.nthreads() > 1
+    if length(indices) >= 4096 && Threads.nthreads() > 1 && independent_writes(out)
         if last(dims) >= Threads.nthreads()
             # Keep the inner axes as OneTo ranges for efficient column traversal.
             Threads.@threads for outer in 1:last(dims)
@@ -145,13 +154,9 @@ function evaluate_cpu_batch!(out, interp::NDInterpolation{N_in}, derivative_orde
     return out
 end
 
-# Match the alias scope of KA's scalar @Const loop, so read-only loads can be
-# hoisted and vectorized. Vector batches have ordinary arrays and retain views.
 @inline function evaluate_cpu_points!(out, interp, derivative_orders, mode, indices)
-    Base.Experimental.@aliasscope begin
-        for index in indices
-            @inbounds evaluate_point!(out, interp, derivative_orders, mode, Tuple(index))
-        end
+    for index in indices
+        @inbounds evaluate_point!(out, interp, derivative_orders, mode, Tuple(index))
     end
     return nothing
 end

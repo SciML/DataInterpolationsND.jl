@@ -3,16 +3,17 @@
 # Timings exclude setup and validation; each sample batches twenty warmed calls.
 using DataInterpolationsND, KernelAbstractions, Statistics
 
-function measure(n)
+function measure(n, m)
     t = collect(range(0.0, 1.0; length = 17))
-    q = collect(range(-0.125, 1.125; length = n))
-    dims = ntuple(_ -> LinearInterpolationDimension(t; t_eval = q), 2)
+    q = n == 1 ? [0.5] : collect(range(-0.125, 1.125; length = n))
+    r = m == 1 ? [0.5] : collect(range(-0.125, 1.125; length = m))
+    dims = (LinearInterpolationDimension(t; t_eval = q), LinearInterpolationDimension(t; t_eval = r))
     itp = NDInterpolation([1 + 2x + 4y for x in t, y in t], dims)
-    out = zeros(n, n)
+    out = zeros(n, m)
     for _ in 1:3
         eval_grid!(out, itp)
     end
-    @assert out ≈ [1 + 2x + 4y for x in q, y in q]
+    @assert out ≈ [1 + 2x + 4y for x in q, y in r]
     bytes = @allocated eval_grid!(out, itp)
     times = map(1:9) do _
         elapsed = @elapsed begin
@@ -23,11 +24,11 @@ function measure(n)
         elapsed / 20
     end
     return println(
-        "threads=", Threads.nthreads(), " n=", n, " bytes=", bytes,
+        "threads=", Threads.nthreads(), " size=", (n, m), " bytes=", bytes,
         " median_ms=", median(times) * 1000, " min_ms=", minimum(times) * 1000
     )
 end
 println("Julia ", VERSION, " KA ", pkgversion(KernelAbstractions))
-for n in (256, 512, 1024)
-    measure(n)
+for (n, m) in ((32, 32), (64, 64), (255, 255), (256, 256), (65536, 1), (1, 65536), (512, 512), (1024, 1024))
+    measure(n, m)
 end

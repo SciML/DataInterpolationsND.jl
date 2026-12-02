@@ -5,10 +5,23 @@ using DataInterpolationsND: DataInterpolationsND, CPUBackend, evaluate_point!,
 using KernelAbstractions: KernelAbstractions, @Const, @index, @kernel, get_backend,
     synchronize
 
-function DataInterpolationsND.execution_backend(array::AbstractArray)
+cpu_storage(::Union{Array, BitArray, AbstractRange}) = true
+function cpu_storage(array)
     storage = parent(array)
-    storage === array || return DataInterpolationsND.execution_backend(storage)
-    backend = get_backend(array)
+    return storage !== array && cpu_storage(storage)
+end
+
+function DataInterpolationsND.execution_backend(array::AbstractArray)
+    backend = try
+        get_backend(array)
+    catch error
+        # KA has no backend for some CPU storage, such as ranges and BitArrays.
+        # Try original-object dispatch first so explicit wrapper methods win.
+        if error isa ArgumentError && cpu_storage(array)
+            return CPUBackend()
+        end
+        rethrow()
+    end
     return backend isa KernelAbstractions.CPU ? CPUBackend() : backend
 end
 

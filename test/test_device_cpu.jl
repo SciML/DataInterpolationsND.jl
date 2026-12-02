@@ -18,3 +18,69 @@ device_batch_cases(identity; backend = KernelAbstractions.CPU())
     @test eval_grid(thin; derivative_orders = (1, 1)) == fill(8.0, length(q), 1)
 
 end
+
+struct WrappedBits <: AbstractVector{Bool}
+    data::BitVector
+end
+Base.size(a::WrappedBits) = size(a.data)
+Base.getindex(a::WrappedBits, i::Int) = a.data[i]
+Base.setindex!(a::WrappedBits, v, i::Int) = (a.data[i] = v)
+Base.parent(a::WrappedBits) = a.data
+KernelAbstractions.get_backend(::WrappedBits) = CPU()
+
+@testset "Packed and wrapped destinations" begin
+    @test Threads.nthreads() >= 2
+    dim = ConstantInterpolationDimension([0.0, 1.0]; t_eval = ones(65538))
+    itp = NDInterpolation([true, true], dim)
+    for output in (falses(65538), view(falses(65538), :), WrappedBits(falses(65538)))
+        for evaluate! in (eval_grid!, eval_unstructured!)
+            fill!(output, false)
+            @test evaluate!(output, itp) === output
+            @test all(output)
+        end
+    end
+    small = NDInterpolation([false, true], ConstantInterpolationDimension([0.0, 1.0]; t_eval = [0.0, 1.0]))
+    for evaluate! in (eval_grid!, eval_unstructured!)
+        output = WrappedBits(falses(2))
+        @test evaluate!(output, small) === output
+        @test collect(output) == [false, true]
+    end
+end
+
+@testset "Warmed vector analytical batches" begin
+    q = collect(range(0.0, 1.0; length = 129))
+    dim = LinearInterpolationDimension([0.0, 1.0]; t_eval = q)
+    values = [Float32(c * (1 + 2x + 3y + 4x*y)) for x in (0, 1), y in (0, 1), c in 1:3]
+    itp = NDInterpolation(values, (dim, dim))
+    grid = zeros(Float32, 129, 129, 3)
+    points = zeros(Float32, 129, 3)
+    for _ in 1:5
+        @test eval_grid!(grid, itp) ≈ [c * (1 + 2x + 3y + 4x*y) for x in q, y in q, c in 1:3]
+        @test eval_unstructured!(points, itp) ≈ [c * (1 + 5x + 4x*x) for x in q, c in 1:3]
+    end
+end
+
+@testset "Validation precedes writes" begin
+    a = LinearInterpolationDimension([0.0, 1.0]; t_eval = [0.5])
+    b = LinearInterpolationDimension([0.0, 1.0]; t_eval = [0.25, 0.75])
+    itp = NDInterpolation(ones(2, 2), (a, b))
+    for (evaluate!, out) in ((eval_grid!, fill(-99.0, 2, 2)), (eval_unstructured!, fill(-99.0, 2)))
+        @test_throws AssertionError evaluate!(out, itp)
+        @test all(==(-99.0), out)
+    end
+end
+
+struct ShiftedOutput{T,N} <: AbstractArray{T,N}
+    data::Array{T,N}
+end
+Base.size(a::ShiftedOutput) = size(a.data)
+Base.axes(a::ShiftedOutput) = map(n -> 0:(n-1), size(a))
+@testset "Reject offset axes before writes" begin
+    dim = LinearInterpolationDimension([0.0, 1.0]; t_eval = [0.25, 0.75])
+    itp = NDInterpolation([1.0, 2.0], dim)
+    for evaluate! in (eval_grid!, eval_unstructured!)
+        output = ShiftedOutput(fill(-99.0, 2))
+        @test_throws ArgumentError evaluate!(output, itp)
+        @test output.data == [-99.0, -99.0]
+    end
+end

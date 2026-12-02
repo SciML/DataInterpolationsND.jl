@@ -36,9 +36,9 @@ run_qa(
                 # ForwardDiff: Dual and its primal accessor are not marked public;
                 # keep them allowed until ForwardDiff declares them public.
                 :Dual, :value,
-                # Base's experimental namespace, read-only wrapper and alias
-                # scope preserve the scalar CPU optimizations of KA's @Const.
-                :Experimental, :Const, Symbol("@aliasscope"),
+                # Base's experimental read-only wrapper preserves the scalar
+                # CPU input-load optimizations of KA's @Const.
+                :Experimental, :Const,
             ),
         ),
     ),
