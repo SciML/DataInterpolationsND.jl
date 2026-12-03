@@ -1,16 +1,23 @@
 function _dim_summary(dim::AbstractInterpolationDimension)
     n = length(dim.t)
     n == 0 && return "$(nameof(typeof(dim))) with 0 points"
-    # Endpoints are read only when the underlying storage permits host
-    # scalar reads: adapted/GPU storage (e.g. under `CUDA.allowscalar(false)`)
-    # throws on scalar indexing, and display must never throw.
-    endpoints = try
-        " in [$(first(dim.t)), $(last(dim.t))]"
-    catch
-        ""
-    end
+    # Endpoints are read only from storage known to live on the host: plain
+    # CPU arrays, ranges (which compute values without storage reads), and
+    # views into such storage. Anything else (adapted/GPU storage, custom
+    # wrappers) reports the point count only, so display never attempts a
+    # scalar read it is not allowed to make — and never swallows an interrupt
+    # while trying, as an unconditional `catch` would.
+    endpoints = _host_readable(dim.t) ? " in [$(first(dim.t)), $(last(dim.t))]" : ""
     return "$(nameof(typeof(dim))) with $n points" * endpoints
 end
+
+# Whether grid endpoints may be read from the host. The default is false:
+# only storage whose reads are known to be plain host reads qualifies.
+_host_readable(::AbstractArray) = false
+_host_readable(::AbstractRange) = true
+_host_readable(::Array) = true
+_host_readable(t::SubArray) = _host_readable(parent(t))
+_host_readable(t::Base.ReshapedArray) = _host_readable(parent(t))
 
 function Base.show(io::IO, dim::LinearInterpolationDimension)
     return print(io, _dim_summary(dim), ", extrapolation: ", dim.extrapolation)
@@ -32,12 +39,6 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", dim::AbstractInterpolationDimension)
     return show(io, dim)
-end
-
-# Two-argument `show` keeps a parseable constructor form, as on the base
-# revision; the `text/plain` method below is the short summary.
-function Base.show(io::IO, cache::NURBSWeights)
-    return print(io, "NURBSWeights(", cache.weights, ")")
 end
 
 function Base.show(io::IO, ::MIME"text/plain", cache::NURBSWeights)

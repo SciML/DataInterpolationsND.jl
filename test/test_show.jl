@@ -1,14 +1,33 @@
+using Adapt
 using DataInterpolationsND
 using Test
 
+# A module that only imports the package: `repr`s must resolve there.
+module ImportOnlyNURBSWeights
+import DataInterpolationsND
+end
+
 # Stand-in for adapted/GPU storage (e.g. under `CUDA.allowscalar(false)`):
-# size works, scalar `getindex` throws.
+# size works, scalar `getindex` throws. Calls are counted so the tests can
+# assert display never attempts one.
+const NOSCALAR_GETINDEX_CALLS = Ref(0)
 struct NoScalarVector{T} <: AbstractVector{T}
     data::Vector{T}
 end
 Base.size(v::NoScalarVector) = size(v.data)
-function Base.getindex(::NoScalarVector, ::Int)
+function Base.getindex(v::NoScalarVector, ::Int)
+    NOSCALAR_GETINDEX_CALLS[] += 1
     return error("Scalar indexing is disallowed")
+end
+
+# `Adapt.adapt` into the stand-in, so dimensions are exercised through the
+# same adaptation path that moves real storage onto a device. The element
+# type is preserved per array (grids stay `Float64`, index vectors stay
+# `Int`).
+function Adapt.adapt_structure(
+        ::Type{NoScalarVector{T}}, xs::AbstractVector{S}
+    ) where {T, S}
+    return NoScalarVector{S}(collect(S, xs))
 end
 
 @testset "Pretty printing" begin
@@ -116,28 +135,66 @@ end
     end
 
     @testset "Storage without host scalar reads" begin
-        t = NoScalarVector{Float64}([0.0, 1.0, 2.0])
-        # Inner constructor with `validate = false`: validation would read
-        # the grid, exactly as adapting a built dimension skips it.
-        dim = LinearInterpolationDimension(
-            t, Float64[], Int[], DataInterpolationsND.ExtrapolationType.Linear;
-            validate = false,
+        # Each dimension type is built on the CPU, moved onto the stand-in
+        # storage through `Adapt.adapt` (the path real device storage takes),
+        # then displayed. Display must not attempt a single scalar read: the
+        # point count and extrapolation details print, the endpoint range
+        # does not.
+        dims = (
+            LinearInterpolationDimension([0.0, 1.0, 2.0]),
+            ConstantInterpolationDimension([0.0, 1.0, 2.0]; left = false),
+            BSplineInterpolationDimension(
+                [0.0, 1.0], 2; t_eval = [-1.0, 2.0],
+                extrapolation = DataInterpolationsND.ExtrapolationType.Constant,
+            ),
         )
-        str = sprint(show, dim)
-        @test occursin("LinearInterpolationDimension with 3 points", str)
-        @test occursin("extrapolation: Linear", str)
-        @test !occursin("[0.0, 2.0]", str)
+        for dim in dims
+            adapted = Adapt.adapt(NoScalarVector{Float64}, dim)
+            NOSCALAR_GETINDEX_CALLS[] = 0
+            str = sprint(show, adapted)
+            @test NOSCALAR_GETINDEX_CALLS[] == 0
+            @test occursin(
+                "$(nameof(typeof(adapted))) with $(length(adapted.t)) points",
+                str,
+            )
+            @test !occursin("[0.0, 2.0]", str)
+            NOSCALAR_GETINDEX_CALLS[] = 0
+            str_plain = sprint(show, MIME("text/plain"), adapted)
+            @test NOSCALAR_GETINDEX_CALLS[] == 0
+            @test occursin(
+                "$(nameof(typeof(adapted))) with $(length(adapted.t)) points",
+                str_plain,
+            )
+        end
 
-        itp = NDInterpolation([1.0, 2.0, 3.0], dim)
-        str = sprint(show, MIME("text/plain"), itp)
-        @test occursin("dim 1: LinearInterpolationDimension with 3 points", str)
+        # The enclosing interpolation shows the adapted dimension the same way.
+        itp = NDInterpolation(
+            [1.0, 2.0, 3.0], LinearInterpolationDimension([0.0, 1.0, 2.0])
+        )
+        adapted_itp = Adapt.adapt(NoScalarVector{Float64}, itp)
+        NOSCALAR_GETINDEX_CALLS[] = 0
+        str = sprint(show, MIME("text/plain"), adapted_itp)
+        @test NOSCALAR_GETINDEX_CALLS[] == 0
+        @test occursin(
+            "dim 1: LinearInterpolationDimension with 3 points", str
+        )
+        @test occursin("extrapolation: Linear", str)
     end
 
     @testset "NURBSWeights repr round-trips" begin
-        w = NURBSWeights([1.0, 2.0, 1.0])
-        @test sprint(show, w) == "NURBSWeights([1.0, 2.0, 1.0])"
-        @test eval(Meta.parse(sprint(show, w))).weights == [1.0, 2.0, 1.0]
-        @test sprint(show, MIME("text/plain"), w) ==
+        # The default `show` qualifies the constructor with its module, so
+        # the repr round-trips even in a module that only imports the
+        # package — for vector, matrix, and range weights alike.
+        for weights in (
+                [1.0, 2.0, 1.0], [1.0 2.0; 3.0 4.0], 0.0:0.5:1.0,
+            )
+            w = NURBSWeights(weights)
+            rt = Base.eval(
+                ImportOnlyNURBSWeights, Meta.parse(sprint(show, w))
+            )
+            @test rt.weights == weights
+        end
+        @test sprint(show, MIME("text/plain"), NURBSWeights([1.0, 2.0, 1.0])) ==
             "NURBSWeights with weights: 3-element Vector{Float64}"
     end
 end
