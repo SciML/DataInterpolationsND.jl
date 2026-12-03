@@ -1,6 +1,16 @@
 using DataInterpolationsND
 using Test
 
+# Stand-in for adapted/GPU storage (e.g. under `CUDA.allowscalar(false)`):
+# size works, scalar `getindex` throws.
+struct NoScalarVector{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(v::NoScalarVector) = size(v.data)
+function Base.getindex(::NoScalarVector, ::Int)
+    return error("Scalar indexing is disallowed")
+end
+
 @testset "Pretty printing" begin
     @testset "1D linear interpolation" begin
         t = [0.0, 1.0, 2.0, 3.0]
@@ -84,5 +94,50 @@ using Test
             "LinearInterpolationDimension with 1 points in [1.5, 1.5]", str
         )
         @test !occursin("9.9", str)
+    end
+
+    @testset "Empty grids" begin
+        for dim in (
+                LinearInterpolationDimension(Float64[]),
+                ConstantInterpolationDimension(Float64[]),
+            )
+            @test occursin("with 0 points", sprint(show, dim))
+            @test occursin(
+                "with 0 points", sprint(show, MIME("text/plain"), dim)
+            )
+        end
+        itp = NDInterpolation(
+            Float64[], LinearInterpolationDimension(Float64[])
+        )
+        str = sprint(show, MIME("text/plain"), itp)
+        @test occursin(
+            "dim 1: LinearInterpolationDimension with 0 points", str
+        )
+    end
+
+    @testset "Storage without host scalar reads" begin
+        t = NoScalarVector{Float64}([0.0, 1.0, 2.0])
+        # Inner constructor with `validate = false`: validation would read
+        # the grid, exactly as adapting a built dimension skips it.
+        dim = LinearInterpolationDimension(
+            t, Float64[], Int[], DataInterpolationsND.ExtrapolationType.Linear;
+            validate = false,
+        )
+        str = sprint(show, dim)
+        @test occursin("LinearInterpolationDimension with 3 points", str)
+        @test occursin("extrapolation: Linear", str)
+        @test !occursin("[0.0, 2.0]", str)
+
+        itp = NDInterpolation([1.0, 2.0, 3.0], dim)
+        str = sprint(show, MIME("text/plain"), itp)
+        @test occursin("dim 1: LinearInterpolationDimension with 3 points", str)
+    end
+
+    @testset "NURBSWeights repr round-trips" begin
+        w = NURBSWeights([1.0, 2.0, 1.0])
+        @test sprint(show, w) == "NURBSWeights([1.0, 2.0, 1.0])"
+        @test eval(Meta.parse(sprint(show, w))).weights == [1.0, 2.0, 1.0]
+        @test sprint(show, MIME("text/plain"), w) ==
+            "NURBSWeights with weights: 3-element Vector{Float64}"
     end
 end

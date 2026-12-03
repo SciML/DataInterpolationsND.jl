@@ -1,12 +1,15 @@
-# Pretty printing for interpolation dimensions, caches and `NDInterpolation`
-# objects (SciML/DataInterpolationsND.jl#8). The default struct dump prints
-# every field — including the full data arrays and internal evaluation caches —
-# so these methods show a short summary instead: the kind of dimension, the
-# number of points and their range, and the extrapolation mode.
-
 function _dim_summary(dim::AbstractInterpolationDimension)
-    return "$(nameof(typeof(dim))) with $(length(dim.t)) points " *
-        "in [$(first(dim.t)), $(last(dim.t))]"
+    n = length(dim.t)
+    n == 0 && return "$(nameof(typeof(dim))) with 0 points"
+    # Endpoints are read only when the underlying storage permits host
+    # scalar reads: adapted/GPU storage (e.g. under `CUDA.allowscalar(false)`)
+    # throws on scalar indexing, and display must never throw.
+    endpoints = try
+        " in [$(first(dim.t)), $(last(dim.t))]"
+    catch
+        ""
+    end
+    return "$(nameof(typeof(dim))) with $n points" * endpoints
 end
 
 function Base.show(io::IO, dim::LinearInterpolationDimension)
@@ -31,12 +34,14 @@ function Base.show(io::IO, ::MIME"text/plain", dim::AbstractInterpolationDimensi
     return show(io, dim)
 end
 
+# Two-argument `show` keeps a parseable constructor form, as on the base
+# revision; the `text/plain` method below is the short summary.
 function Base.show(io::IO, cache::NURBSWeights)
-    return print(io, "NURBSWeights with weights: ", summary(cache.weights))
+    return print(io, "NURBSWeights(", cache.weights, ")")
 end
 
 function Base.show(io::IO, ::MIME"text/plain", cache::NURBSWeights)
-    return show(io, cache)
+    return print(io, "NURBSWeights with weights: ", summary(cache.weights))
 end
 
 function Base.show(io::IO, itp::NDInterpolation)
@@ -55,7 +60,7 @@ function Base.show(io::IO, mime::MIME"text/plain", itp::NDInterpolation)
     end
     if !(itp.cache isa EmptyCache)
         print(io, "\n  cache: ")
-        show(io, itp.cache)
+        show(io, mime, itp.cache)
     end
     return nothing
 end
