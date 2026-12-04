@@ -16,8 +16,21 @@ end
 _host_readable(::AbstractArray) = false
 _host_readable(::AbstractRange) = true
 _host_readable(::Array) = true
-_host_readable(t::SubArray) = _host_readable(parent(t))
+# A view is only as readable as its indices: reading an endpoint of a
+# view reads both its parent and its index vector, so a view over a CPU
+# parent with a restricted (e.g. device) index vector must not print
+# endpoints either.
+_host_readable(t::SubArray) = _host_readable(parent(t)) && all(_index_readable, parentindices(t))
+_index_readable(::Any) = true
+_index_readable(idx::AbstractArray) = _host_readable(idx)
 _host_readable(t::Base.ReshapedArray) = _host_readable(parent(t))
+
+# `summary` on a view prints its (potentially huge) index list and ignores
+# the caller's `:limit`, so build the same short form from the size and the
+# type instead — for a plain array this is exactly what `summary` prints
+# (e.g. `4-element Vector{Float64}`), and for a view it stays bounded.
+_compact_summary(x::AbstractArray) = string(Base.dims2string(size(x)), " ", typeof(x))
+_compact_summary(x) = summary(x)
 
 function Base.show(io::IO, dim::LinearInterpolationDimension)
     return print(io, _dim_summary(dim), ", extrapolation: ", dim.extrapolation)
@@ -42,14 +55,14 @@ function Base.show(io::IO, ::MIME"text/plain", dim::AbstractInterpolationDimensi
 end
 
 function Base.show(io::IO, ::MIME"text/plain", cache::NURBSWeights)
-    return print(io, "NURBSWeights with weights: ", summary(cache.weights))
+    return print(io, "NURBSWeights with weights: ", _compact_summary(cache.weights))
 end
 
 function Base.show(io::IO, itp::NDInterpolation)
     n = length(itp.interp_dims)
     return print(
         io, "NDInterpolation with ", n, " interpolation dimension",
-        n == 1 ? "" : "s", ", u: ", summary(itp.u)
+        n == 1 ? "" : "s", ", u: ", _compact_summary(itp.u)
     )
 end
 
