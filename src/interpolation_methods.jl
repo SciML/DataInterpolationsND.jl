@@ -104,7 +104,22 @@ end
 
     out = make_zero!!(out)
     degrees = ntuple(dim_in -> interp_dims[dim_in].degree, N_in)
-    any(d -> derivative_orders[d] > degrees[d], 1:N_in) && return out
+    if any(d -> derivative_orders[d] > degrees[d], 1:N_in)
+        if iszero(N_out)
+            # Zero-order weights have the ordinary arithmetic type without
+            # indexing a derivative cache beyond its supported orders.
+            weights = get_spline_weights_all(
+                A, t, idx, ntuple(_ -> 0, Val(N_in)), multi_point_index
+            )
+            T0 = promote_type(
+                isconcretetype(eltype(A.u)) ? eltype(A.u) : Union{},
+                map(eltype, weights)...,
+                map(dim -> eltype(dim.knots_all), interp_dims)...
+            )
+            return zero(promote_type(typeof(out), T0))
+        end
+        return out
+    end
     # For derivatives these are the lower degree basis function values (see `get_spline_weights`)
     basis_function_vals = get_spline_weights_all(
         A, t, idx, derivative_orders, multi_point_index

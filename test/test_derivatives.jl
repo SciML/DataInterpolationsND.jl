@@ -257,6 +257,8 @@ end
         a = NDInterpolation(data, d)
         @test a(1; derivative_orders = (1,)) === 2.5
         @test a(1.0; derivative_orders = (1,)) === 2.5
+        @test a(1; derivative_orders = (3,)) === 0.0
+        @test a(1.0; derivative_orders = (3,)) === 0.0
         @test a(0, (1,); derivative_orders = (1,)) === 2.5
         @test only(eval_grid!(zeros(1), a; derivative_orders = (1,))) === 2.5
         @test only(eval_unstructured!(zeros(1), a; derivative_orders = (1,))) === 2.5
@@ -271,5 +273,6 @@ end
             BSplineInterpolationDimension(Float16[0, 1 / 128], 2)
         )
         @test a(Float16(63 / 16384); derivative_orders = (1,)) === T(2048)
+        @test a(Float16(63 / 16384); derivative_orders = (3,)) === zero(T)
     end
 end
