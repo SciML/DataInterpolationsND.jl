@@ -131,7 +131,7 @@ end
 
     if iszero(N_out)
         out[k...] = _interpolate!(
-            make_out(A, t_eval), A, t_eval, idx_eval, derivative_orders, multi_point_index
+            batch_seed(A, t_eval, eltype(out), derivative_orders), A, t_eval, idx_eval, derivative_orders, multi_point_index
         )
     else
         _interpolate!(
@@ -139,4 +139,11 @@ end
             A, t_eval, idx_eval, derivative_orders, multi_point_index
         )
     end
+end
+
+
+@inline batch_seed(A, t, T, orders) = make_out(A, t)
+@inline function batch_seed(A::NDInterpolation{N, 0, ID}, t, ::Type{T}, orders) where {N, ID <: BSplineInterpolationDimension, T}
+    seed = make_out(A, t)
+    return any(>(0), orders) && isconcretetype(T) ? zero(promote_type(typeof(seed), T)) : seed
 end

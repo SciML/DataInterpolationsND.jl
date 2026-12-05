@@ -184,3 +184,27 @@ end
         end
     end
 end
+
+@testset "Large grids stream bounded derivative storage" begin
+    for (n, p) in ((6, 7), (9, 3))
+        dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], p), n)
+        u = zeros(ntuple(_ -> p + 1, n))
+        u[end] = 1
+        a = NDInterpolation(u, dims)
+        x = ntuple(_ -> 0.5, n)
+        for order in (1, 2)
+            orders = ntuple(d -> d == n ? order : 0, n)
+            expected = (order == 1 ? p : p * (p - 1)) * 0.5^(n * p - order)
+            @test evaluate(a, orders, x) ≈ expected
+            @test allocations(a, orders, x) == 0
+        end
+    end
+    # Large mixed case exercises the same streaming fallback.
+    dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), 7)
+    u = zeros(ntuple(_ -> 4, 7)); u[end] = 1
+    a = NDInterpolation(u, dims)
+    x = ntuple(_ -> 0.5, 7)
+    orders = (1, 0, 0, 0, 0, 0, 1)
+    @test evaluate(a, orders, x) ≈ 9 * 0.5^19
+    @test allocations(a, orders, x) == 0
+end

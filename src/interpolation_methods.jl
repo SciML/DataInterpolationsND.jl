@@ -206,6 +206,9 @@ end
 # contraction. Loops keep generated code linear in the number of axes.
 @generated function block_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
     N = length(sizes)
+    if prod(sizes) * sizeof(T) > 16384
+        return :(stream_derivative(A, idx, orders, weights, out_index, T, Val($sizes)))
+    end
     phases = Expr[]
     for d in 1:N
         scale_name = Symbol(:scales_, d)
@@ -213,18 +216,34 @@ end
             phases, quote
                 if first_axis == $d
                     $scale_name = derivative_scale_row(A.interp_dims[$d], idx[$d], 1, T)
-                    load_derivative_block!(block, A, idx, out_index, $scale_name, T, Val($d), Val($sizes))
+                    load_derivative_block!(block, A, idx, out_index, $scale_name, mixed, T, Val($d), Val($sizes))
                 end
             end
         )
     end
     for d in 1:N
-        scale_name = Symbol(:scales_, d)
+        push!(
+            phases, quote
+                if mixed && orders[$d] > 0 && first_axis != $d
+                    raw_difference_block_axis!(block, Val($d), Val($sizes))
+                end
+            end
+        )
+    end
+    for d in 1:N
+        push!(
+            phases, quote
+                if mixed && orders[$d] > 0
+                    scale_first_block_axis!(block, A.interp_dims[$d], idx[$d], T, Val($d), Val($sizes))
+                end
+            end
+        )
+    end
+    for d in 1:N
         push!(
             phases, :(
                 difference_block_axis!(
-                    block, A.interp_dims[$d], idx[$d], orders[$d],
-                    first_axis == $d ? 2 : 1, T, Val($d), Val($sizes)
+                    block, A.interp_dims[$d], idx[$d], orders[$d], 2, T, Val($d), Val($sizes)
                 )
             )
         )
@@ -232,6 +251,7 @@ end
     return quote
         $(Expr(:meta, :noinline))
         first_axis = findfirst(>(0), orders)
+        mixed = count(>(0), orders) > 1
         block = if !isbitstype(T)
             Array{T}(undef, $sizes)
         else
@@ -245,7 +265,7 @@ end
 @inline function contract_derivative_block(block, orders, weights, ::Type{T}, ::Val{sizes}) where {T, sizes}
     N = length(sizes)
     result = zero(T)
-    @inbounds for I in CartesianIndices(ntuple(k -> (orders[k] + 1):sizes[k], Val(N)))
+    for I in CartesianIndices(ntuple(k -> (orders[k] + 1):sizes[k], Val(N)))
         factor = prod(ntuple(k -> T(weights[k][I[k]]), Val(N)))
         result += factor * workspace_get(block, LinearIndices(sizes)[I])
     end
@@ -254,7 +274,7 @@ end
 
 @inline function difference_block_axis!(block, dim, idx, order, start, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
     step = prod(sizes[1:(d - 1)])
-    return @inbounds for r in start:order
+    return for r in start:order
         scales = derivative_scale_row(dim, idx, r, T)
         for i in length(block):-1:1
             j = mod(div(i - 1, step), sizes[d]) + 1
@@ -265,35 +285,149 @@ end
     end
 end
 
-@inline function load_derivative_block!(block, A, idx, out_index, scales, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
+@inline function load_derivative_block!(block, A, idx, out_index, scales, raw, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
     N = length(sizes)
-    return @inbounds for I in CartesianIndices(sizes)
+    return for I in CartesianIndices(sizes)
         if I[d] > 1
             cp = ntuple(k -> idx[k] - sizes[k] + I[k], Val(N))
             prev = ntuple(k -> cp[k] - Int(k == d), Val(N))
-            workspace_set!(block, control_delta(A.u[cp..., out_index...], A.u[prev..., out_index...], T) * scales[I[d]], LinearIndices(sizes)[I])
+            delta = control_delta(A.u[cp..., out_index...], A.u[prev..., out_index...], T)
+            workspace_set!(block, raw ? delta : delta * scales[I[d]], LinearIndices(sizes)[I])
         else
             workspace_set!(block, zero(T), LinearIndices(sizes)[I])
         end
     end
 end
 
+@inline function raw_difference_block_axis!(block, ::Val{d}, ::Val{sizes}) where {d, sizes}
+    step = prod(sizes[1:(d - 1)])
+    for i in length(block):-1:1
+        if mod(div(i - 1, step), sizes[d]) > 0
+            workspace_set!(block, workspace_get(block, i) - workspace_get(block, i - step), i)
+        end
+    end
+    return
+end
+
+@inline function scale_first_block_axis!(block, dim, idx, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
+    scales = derivative_scale_row(dim, idx, 1, T)
+    step = prod(sizes[1:(d - 1)])
+    for i in 1:length(block)
+        j = mod(div(i - 1, step), sizes[d]) + 1
+        if j > 1
+            workspace_set!(block, workspace_get(block, i) * scales[j], i)
+        end
+    end
+    return
+end
+
+# Large blocks stream first-difference coefficients instead of materializing
+# the tensor product. Storage grows with the sum of axis degrees, not their product.
+@generated function stream_derivative(A::NDInterpolation{N}, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {N, T, sizes}
+    branches = Expr[]
+    for d in 1:N
+        if sizeof(T) * sizes[d] <= 16384
+            push!(
+                branches, :(
+                    if orders[$d] > 0
+                        return stream_single_axis(A, idx, orders[$d], weights, out_index, T, Val($d), Val($sizes))
+                    end
+                )
+            )
+        end
+    end
+    return quote
+        if count(>(0), orders) == 1
+            $(branches...)
+        end
+        stream_mixed_derivative(A, idx, orders, weights, out_index, T, Val($sizes))
+    end
+end
+
+@noinline function stream_single_axis(A, idx, order, weights, out_index, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
+    N = length(sizes)
+    p = sizes[d] - 1
+    block = isbitstype(T) ? StackWorkspace{sizes[d], T}() : Array{T}(undef, sizes[d])
+    scales = derivative_scale_row(A.interp_dims[d], idx[d], 1, T)
+    result = zero(T)
+    for I in CartesianIndices(ntuple(k -> k == d ? (1:1) : (1:sizes[k]), Val(N)))
+        workspace_set!(block, zero(T), 1)
+        for j in 2:sizes[d]
+            cp = ntuple(k -> idx[k] - sizes[k] + (k == d ? j : I[k]), Val(N))
+            prev = ntuple(k -> cp[k] - Int(k == d), Val(N))
+            delta = control_delta(A.u[cp..., out_index...], A.u[prev..., out_index...], T)
+            workspace_set!(block, delta * scales[j], j)
+        end
+        difference_block_axis!(block, A.interp_dims[d], idx[d], order, 2, T, Val(1), Val((sizes[d],)))
+        line = zero(T)
+        for j in (order + 1):sizes[d]
+            line += T(weights[d][j]) * workspace_get(block, j)
+        end
+        factor = prod(ntuple(k -> k == d ? one(T) : T(weights[k][I[k]]), Val(N)))
+        result += factor * line
+    end
+    return result
+end
+
+@noinline function stream_mixed_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
+    N = length(sizes)
+    scales = map((dim, span) -> derivative_scale_row(dim, span, 1, T), A.interp_dims, idx)
+    result = zero(T)
+    for I in CartesianIndices(ntuple(d -> (orders[d] + 1):sizes[d], Val(N)))
+        cp = ntuple(d -> idx[d] - sizes[d] + I[d], Val(N))
+        factor = prod(ntuple(d -> T(weights[d][I[d]]), Val(N)))
+        result += factor * streamed_coefficient(A, idx, cp, orders, orders, scales, out_index, T, sizes)
+    end
+    return result
+end
+
+# Bounded recursion for the rare large mixed/higher-order case: no basis
+# contraction occurs until every finite difference in this coefficient is done.
+@noinline function streamed_coefficient(A, idx, cp, orders, levels, scales, out_index, ::Type{T}, sizes)::T where {T}
+    axis = findlast(>(1), levels)
+    if axis === nothing
+        raw = raw_control_difference(A, cp, orders, out_index, T, Val(length(cp)))
+        factor = prod(
+            ntuple(Val(length(cp))) do d
+                iszero(orders[d]) ? one(T) : scales[d][cp[d] - idx[d] + sizes[d]]
+            end
+        )
+        return raw * factor
+    end
+    lower = ntuple(d -> levels[d] - Int(d == axis), Val(length(cp)))
+    prev = ntuple(d -> cp[d] - Int(d == axis), Val(length(cp)))
+    right = streamed_coefficient(A, idx, cp, orders, lower, scales, out_index, T, sizes)
+    left = streamed_coefficient(A, idx, prev, orders, lower, scales, out_index, T, sizes)
+    q = sizes[axis] - levels[axis]
+    knots = A.interp_dims[axis].knots_all
+    K = derivative_work_type(eltype(knots))
+    dt = K(knots[cp[axis] + q]) - K(knots[cp[axis]])
+    return iszero(dt) ? zero(T) : (right - left) * (T(q) / dt)
+end
+
+@noinline function raw_control_difference(A, cp, orders, out_index, ::Type{T}, ::Val{d}) where {T, d}
+    if iszero(orders[d])
+        return raw_control_difference(A, cp, orders, out_index, T, Val(d - 1))
+    end
+    prev = ntuple(k -> cp[k] - Int(k == d), Val(length(cp)))
+    right = raw_control_difference(A, cp, orders, out_index, T, Val(d - 1))
+    left = raw_control_difference(A, prev, orders, out_index, T, Val(d - 1))
+    return control_delta(right, left, T)
+end
+@inline raw_control_difference(A, cp, orders, out_index, ::Type{T}, ::Val{0}) where {T} = A.u[cp..., out_index...]
+
 # Internal unchecked storage: every access is bounded by the local block
-# loops above. Preserve natural alignment for GPU loads and stores.
+# loops above. Public pointer APIs keep the buffer independent of compiler internals.
 mutable struct StackWorkspace{L, T}
     data::NTuple{L, T}
     StackWorkspace{L, T}() where {L, T} = new{L, T}()
 end
 Base.length(::StackWorkspace{L}) where {L} = L
 @inline function workspace_get(block::StackWorkspace{L, T}, i) where {L, T}
-    return GC.@preserve block Core.Intrinsics.pointerref(
-        Ptr{T}(pointer_from_objref(block)), i, Base.datatype_alignment(T)
-    )
+    return GC.@preserve block unsafe_load(Ptr{T}(pointer_from_objref(block)), i)
 end
 @inline function workspace_set!(block::StackWorkspace{L, T}, value, i) where {L, T}
-    GC.@preserve block Core.Intrinsics.pointerset(
-        Ptr{T}(pointer_from_objref(block)), convert(T, value), i, Base.datatype_alignment(T)
-    )
+    GC.@preserve block unsafe_store!(Ptr{T}(pointer_from_objref(block)), convert(T, value), i)
     return nothing
 end
 

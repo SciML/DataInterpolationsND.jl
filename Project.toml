@@ -19,6 +19,7 @@ DataInterpolationsNDForwardDiffExt = "ForwardDiff"
 DataInterpolationsNDSymbolicsExt = ["SymbolicUtils", "Symbolics"]
 
 [compat]
+OffsetArrays = "1"
 Adapt = "4.3.0"
 DataInterpolations = "9"
 EllipsisNotation = "1.8.0"
@@ -35,6 +36,7 @@ Test = "1"
 julia = "1.10"
 
 [extras]
+OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
 DataInterpolations = "82cc6244-b520-54b8-b5a6-8a565e85f1d0"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
@@ -45,4 +47,4 @@ Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["DataInterpolations", "ForwardDiff", "Random", "SafeTestsets", "SciMLTesting", "Symbolics", "Test", "SymbolicUtils"]
+test = ["OffsetArrays", "DataInterpolations", "ForwardDiff", "Random", "SafeTestsets", "SciMLTesting", "Symbolics", "Test", "SymbolicUtils"]

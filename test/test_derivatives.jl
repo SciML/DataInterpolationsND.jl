@@ -343,3 +343,51 @@ end
         @test NDInterpolation(u, d)(0.25f0; derivative_orders = (1,)) === slope
     end
 end
+
+@testset "Checked control indexing with default bounds" begin
+    # Pkg.test forces bounds checks; also exercise the production/default mode.
+    script = joinpath(@__DIR__, "checked_controls.jl")
+    project = dirname(Base.active_project())
+    output = IOBuffer()
+    process = run(pipeline(ignorestatus(`$(Base.julia_cmd()) --check-bounds=auto --project=$project $script`); stdout = output, stderr = output))
+    if !success(process)
+        print(String(take!(output)))
+    end
+    @test success(process)
+end
+
+@testset "Raw mixed differences before knot scaling" begin
+    for T in (Float32, Float64), swapped in (false, true)
+        h, k = T(3), inv(T(3))
+        a = T === Float32 ? T(1.5625) : T(1.5)
+        u = T[0 0; a nextfloat(a)]
+        spans = swapped ? (k, h) : (h, k)
+        q = spans ./ 2
+        dims = map(spans, q) do w, x
+            BSplineInterpolationDimension(
+                T[0, w], 1; t_eval = [x],
+                max_derivative_order_eval = 1
+            )
+        end
+        itp = NDInterpolation(swapped ? permutedims(u) : u, dims)
+        expected = T((BigFloat(nextfloat(a)) - BigFloat(a)) / (BigFloat(h) * BigFloat(k)))
+        for result in (
+                itp(q; derivative_orders = (1, 1)),
+                only(eval_grid(itp; derivative_orders = (1, 1))),
+                only(eval_unstructured(itp; derivative_orders = (1, 1))),
+            )
+            @test abs(result - expected) <= eps(expected)
+        end
+    end
+end
+
+@testset "Scalar batch output precision" begin
+    x = BSplineInterpolationDimension(
+        Float32[0, 1], 1;
+        t_eval = Float32[0.5], max_derivative_order_eval = 1
+    )
+    y = BSplineInterpolationDimension(Float32[0, 1], 2; t_eval = Float32[0.5])
+    a = NDInterpolation(Float32[0 0 0; 1 2.0^-26 -1], (x, y))
+    @test only(eval_grid!(zeros(1, 1), a; derivative_orders = (1, 0))) === 2.0^-27
+    @test only(eval_unstructured!(zeros(1), a; derivative_orders = (1, 0))) === 2.0^-27
+end
