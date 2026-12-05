@@ -21,8 +21,8 @@ end
 end
 
 @inline function _adjoint_weight(
-        widths::NTuple{N, Tuple{T, Int}}, t, I, derivative_orders, tᵢ, tᵢ₊₁
-) where {N, T}
+        widths::Tuple{Tuple{T, Int}, Vararg{Tuple{T, Int}}}, t, I, derivative_orders, tᵢ, tᵢ₊₁
+) where {T}
     c = one(T)
     exponent = 0
     for (t_, right_point, d, t₁, t₂, (width, width_exp)) in zip(
@@ -33,6 +33,8 @@ end
             fraction, numerator_exp = _adjoint_weight_parts(T, numerator)
             c, coefficient_exp = frexp(c * (fraction / width))
             exponent += numerator_exp - width_exp + coefficient_exp
+        elseif T <: Integer
+            c *= T(numerator // width)
         else
             c *= T(numerator / width)
         end

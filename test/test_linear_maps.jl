@@ -88,6 +88,13 @@ end
     @test mul!(zeros(2), map', rhs) == expected
 end
 
+@testset "Grid adjoint preserves large integer weights" begin
+    t = Int64(2)^53 + 1
+    dim = LinearInterpolationDimension(Int64[0, 1]; t_eval = [t])
+    map_grid = LinearMap(NDInterpolation(zeros(Int64, 2), dim), Val(:grid))
+    @test mul!(zeros(Int64, 2), map_grid', Int64[1]) == Int64[1 - t, t]
+end
+
 @testset "Grid adjoint with Float16 weights and integer knots" begin
     dims = ntuple(_ -> LinearInterpolationDimension([0, 256]; t_eval = Float16[128]), 2)
     u = ones(Float16, 2, 2)
