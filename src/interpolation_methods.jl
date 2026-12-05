@@ -211,9 +211,9 @@ end
         scale_name = Symbol(:scales_, d)
         push!(
             phases, quote
-                $scale_name = derivative_scales(A.interp_dims[$d], idx[$d], orders[$d], T)
                 if first_axis == $d
-                    load_derivative_block!(block, A, idx, out_index, $scale_name[1], T, Val($d), Val($sizes))
+                    $scale_name = derivative_scale_row(A.interp_dims[$d], idx[$d], 1, T)
+                    load_derivative_block!(block, A, idx, out_index, $scale_name, T, Val($d), Val($sizes))
                 end
             end
         )
@@ -223,8 +223,8 @@ end
         push!(
             phases, :(
                 difference_block_axis!(
-                    block, $scale_name, orders[$d],
-                    first_axis == $d ? 2 : 1, Val($d), Val($sizes)
+                    block, A.interp_dims[$d], idx[$d], orders[$d],
+                    first_axis == $d ? 2 : 1, T, Val($d), Val($sizes)
                 )
             )
         )
@@ -234,10 +234,8 @@ end
         first_axis = findfirst(>(0), orders)
         block = if !isbitstype(T)
             Array{T}(undef, $sizes)
-        elseif $(prod(sizes)) <= 32
-            tuple_workspace(T, Val($(prod(sizes))))
         else
-            MArray{Tuple{$(sizes...)}, T}(undef)
+            StackWorkspace{$(prod(sizes)), T}()
         end
         $(phases...)
         contract_derivative_block(block, orders, weights, T, Val($sizes))
@@ -254,13 +252,14 @@ end
     return result
 end
 
-@inline function difference_block_axis!(block, scales, order, start, ::Val{d}, ::Val{sizes}) where {d, sizes}
+@inline function difference_block_axis!(block, dim, idx, order, start, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
     step = prod(sizes[1:(d - 1)])
     return @inbounds for r in start:order
+        scales = derivative_scale_row(dim, idx, r, T)
         for i in length(block):-1:1
             j = mod(div(i - 1, step), sizes[d]) + 1
             if j > r
-                workspace_set!(block, (workspace_get(block, i) - workspace_get(block, i - step)) * scales[r][j], i)
+                workspace_set!(block, (workspace_get(block, i) - workspace_get(block, i - step)) * scales[j], i)
             end
         end
     end
@@ -279,18 +278,22 @@ end
     end
 end
 
-# Small tuple workspaces also permit scalar replacement when bounds checks
-# are forced on (as in Pkg.test). Larger blocks use contiguous stack storage.
-mutable struct TupleWorkspace{L, T}
+# Internal unchecked storage: every access is bounded by the local block
+# loops above. Preserve natural alignment for GPU loads and stores.
+mutable struct StackWorkspace{L, T}
     data::NTuple{L, T}
+    StackWorkspace{L, T}() where {L, T} = new{L, T}()
 end
-@inline tuple_workspace(::Type{T}, ::Val{L}) where {T, L} =
-    TupleWorkspace(ntuple(_ -> zero(T), Val(L)))
-Base.length(::TupleWorkspace{L}) where {L} = L
-@inline workspace_get(block::TupleWorkspace, i) = block.data[i]
-@inline function workspace_set!(block::TupleWorkspace{L, T}, value, i) where {L, T}
-    values = block.data
-    block.data = ntuple(k -> k == i ? T(value) : values[k], Val(L))
+Base.length(::StackWorkspace{L}) where {L} = L
+@inline function workspace_get(block::StackWorkspace{L, T}, i) where {L, T}
+    return GC.@preserve block Core.Intrinsics.pointerref(
+        Ptr{T}(pointer_from_objref(block)), i, Base.datatype_alignment(T)
+    )
+end
+@inline function workspace_set!(block::StackWorkspace{L, T}, value, i) where {L, T}
+    GC.@preserve block Core.Intrinsics.pointerset(
+        Ptr{T}(pointer_from_objref(block)), convert(T, value), i, Base.datatype_alignment(T)
+    )
     return nothing
 end
 
@@ -306,25 +309,19 @@ end
 @inline control_delta(a::Integer, b::Integer, ::Type{T}) where {T} =
     T(widen(signed(typeof(a)))(a) - widen(signed(typeof(b)))(b))
 
-@generated function derivative_scales(dim::D, idx, order, ::Type{T}) where {D, T}
-    p = D.parameters[end]
-    rows = map(1:p) do r
-        values = map(1:(p + 1)) do j
-            j <= r && return :(zero(T))
-            quote
-                if $r > order
-                    zero(T)
-                else
-                    i = idx - $p + $(j - 1)
-                    K = derivative_work_type(eltype(dim.knots_all))
-                    dt = K(dim.knots_all[i + $(p - r + 1)]) - K(dim.knots_all[i])
-                    iszero(dt) ? zero(T) : T($(p - r + 1)) / dt
-                end
-            end
+# Construct only the row needed by this differencing pass.
+@inline function derivative_scale_row(dim, idx, r, ::Type{T}) where {T}
+    p = get_degree(dim)
+    K = derivative_work_type(eltype(dim.knots_all))
+    return ntuple(Val(p + 1)) do j
+        if j <= r
+            zero(T)
+        else
+            i = idx - p + j - 1
+            dt = K(dim.knots_all[i + p - r + 1]) - K(dim.knots_all[i])
+            iszero(dt) ? zero(T) : T(p - r + 1) / dt
         end
-        Expr(:tuple, values...)
     end
-    return Expr(:tuple, rows...)
 end
 
 # NURBS evaluation

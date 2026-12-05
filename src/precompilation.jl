@@ -35,10 +35,10 @@ using PrecompileTools: @compile_workload, @setup_workload
         interp_bspline(0.5, 0.5; derivative_orders = (1, 0))
         interp_bspline(0.5, 0.5; derivative_orders = (0, 1))
 
-        # Common cubic point calls, including every first partial in 1–3D.
+        # Common cubic point calls, including every first partial in 1–4D.
         # Compile value and derivative entry points together so a value query
         # does not pay for the derivative branch on its first call.
-        for n in 1:3
+        for n in 1:4
             cubic_dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), n)
             cubic = NDInterpolation(rand(ntuple(_ -> 4, n)...), cubic_dims)
             point = ntuple(_ -> 0.5, n)

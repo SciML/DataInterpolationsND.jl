@@ -23,6 +23,9 @@ run_qa(
                 # ForwardDiff: Dual and its primal accessor are not marked public;
                 # keep them allowed until ForwardDiff declares them public.
                 :Dual, :value,
+                # StackWorkspace needs the same naturally aligned pointer access
+                # used by static array kernels on NVPTX.
+                :datatype_alignment, :pointerref, :pointerset,
             ),
         ),
     ),

@@ -168,3 +168,19 @@ allocations(itp, derivative_orders, t) = @allocated evaluate(itp, derivative_ord
         end
     end
 end
+
+
+@testset "Large cubic derivative workspaces do not allocate" begin
+    for n in (3, 4, 6)
+        dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), n)
+        a = NDInterpolation(reshape(sin.(1:(4^n)), ntuple(_ -> 4, n)), dims)
+        x = ntuple(_ -> 0.42, n)
+        for orders in (
+                ntuple(d -> Int(d == 1), n),
+                ntuple(d -> Int(d == n), n), ntuple(d -> Int(d <= 2), n),
+            )
+            evaluate(a, orders, x)
+            @test allocations(a, orders, x) == 0
+        end
+    end
+end
