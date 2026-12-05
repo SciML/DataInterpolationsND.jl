@@ -208,3 +208,43 @@ end
     @test evaluate(a, orders, x) ≈ 9 * 0.5^19
     @test allocations(a, orders, x) == 0
 end
+
+@testset "Mixed derivative tiling stays polynomial and allocation free" begin
+    cases = (
+        (Float64, (7, 7, 7, 7, 7, 7), (1, 1, 0, 0, 0, 0)),
+        (Float64, (7, 7, 7, 7, 7, 7), (2, 2, 0, 0, 0, 0)),
+        (Float64, ntuple(_ -> 3, 9), (1, 1, 0, 0, 0, 0, 0, 0, 0)),
+        (Float64, (15, 15, 15), (8, 8, 0)),
+        (Float64, (32, 63), (3, 3)),
+        (Float32, (63, 64), (3, 3)),
+    )
+    for (T, degrees, orders) in cases
+        n = length(degrees)
+        dims = map(p -> BSplineInterpolationDimension(T[0, 1], p), degrees)
+        u = zeros(T, map(p -> p + 1, degrees)); u[end] = 1
+        a = NDInterpolation(u, dims)
+        x = ntuple(_ -> T(0.5), n)
+        expected = prod(
+            BigFloat(factorial(big(p)) / factorial(big(p - r))) *
+                big(0.5)^(p - r) for (p, r) in zip(degrees, orders)
+        )
+        @test evaluate(a, orders, x) ≈ T(expected) rtol = 64eps(T)
+        @test allocations(a, orders, x) == 0
+        values = ntuple(_ -> 0, n)
+        evaluate(a, values, x)
+        derivative_time = minimum([@elapsed evaluate(a, orders, x) for _ in 1:3])
+        value_time = minimum([@elapsed evaluate(a, values, x) for _ in 1:3])
+        @test derivative_time < (n >= 6 ? 8 : 32) * value_time
+    end
+end
+
+@testset "Halos larger than a tile use polynomial difference lines" begin
+    n = 6
+    dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), n)
+    u = zeros(ntuple(_ -> 4, n)); u[end] = 1
+    a = NDInterpolation(u, dims)
+    orders = ntuple(_ -> 3, n)
+    x = ntuple(_ -> 0.5, n)
+    @test evaluate(a, orders, x) == 6.0^n
+    @test allocations(a, orders, x) == 0
+end

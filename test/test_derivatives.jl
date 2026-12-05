@@ -391,3 +391,24 @@ end
     @test only(eval_grid!(zeros(1, 1), a; derivative_orders = (1, 0))) === 2.0^-27
     @test only(eval_unstructured!(zeros(1), a; derivative_orders = (1, 0))) === 2.0^-27
 end
+
+@testset "Integer raw mixed differences stay widened" begin
+    dims = ntuple(_ -> BSplineInterpolationDimension(Float32[0, 1], 1), 2)
+    for (u, expected) in (
+            (Int64[0 0; 2^60 2^60 + 1], 1.0f0),
+            (UInt64[0 0; 2^60 + 1 2^60], -1.0f0),
+        )
+        @test NDInterpolation(u, dims)(0.5f0, 0.5f0; derivative_orders = (1, 1)) === expected
+    end
+end
+
+@testset "Small integer controls across many raw difference axes" begin
+    n = 9
+    dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 1), n)
+    u = [
+        isodd(sum(Tuple(I))) ? Int8(127) : Int8(-128)
+            for I in CartesianIndices(ntuple(_ -> 2, n))
+    ]
+    a = NDInterpolation(u, dims)
+    @test a(ntuple(_ -> 0.5, n); derivative_orders = ntuple(_ -> 1, n)) === -65280.0
+end

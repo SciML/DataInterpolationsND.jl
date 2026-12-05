@@ -252,6 +252,9 @@ end
         $(Expr(:meta, :noinline))
         first_axis = findfirst(>(0), orders)
         mixed = count(>(0), orders) > 1
+        if mixed && eltype(A.u) <: Integer
+            return stream_derivative(A, idx, orders, weights, out_index, T, Val($sizes))
+        end
         block = if !isbitstype(T)
             Array{T}(undef, $sizes)
         else
@@ -287,7 +290,8 @@ end
 
 @inline function load_derivative_block!(block, A, idx, out_index, scales, raw, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
     N = length(sizes)
-    return for I in CartesianIndices(sizes)
+    checkbounds(A.u, ntuple(k -> (idx[k] - sizes[k] + 1):idx[k], Val(N))..., out_index...)
+    return @inbounds for I in CartesianIndices(sizes)
         if I[d] > 1
             cp = ntuple(k -> idx[k] - sizes[k] + I[k], Val(N))
             prev = ntuple(k -> cp[k] - Int(k == d), Val(N))
@@ -321,100 +325,183 @@ end
     return
 end
 
-# Large blocks stream first-difference coefficients instead of materializing
-# the tensor product. Storage grows with the sum of axis degrees, not their product.
-@generated function stream_derivative(A::NDInterpolation{N}, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {N, T, sizes}
-    branches = Expr[]
-    for d in 1:N
-        if sizeof(T) * sizes[d] <= 16384
-            push!(
-                branches, :(
-                    if orders[$d] > 0
-                        return stream_single_axis(A, idx, orders[$d], weights, out_index, T, Val($d), Val($sizes))
-                    end
-                )
-            )
-        end
-    end
-    return quote
-        if count(>(0), orders) == 1
-            $(branches...)
-        end
-        stream_mixed_derivative(A, idx, orders, weights, out_index, T, Val($sizes))
-    end
-end
-
-@noinline function stream_single_axis(A, idx, order, weights, out_index, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
+# Large tensors are tiled over inactive axes, and over active axes when
+# necessary. Each output tile includes the finite-difference halo, so work is
+# polynomial in the orders and no coefficient is evaluated recursively.
+@noinline function stream_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
     N = length(sizes)
-    p = sizes[d] - 1
-    block = isbitstype(T) ? StackWorkspace{sizes[d], T}() : Array{T}(undef, sizes[d])
-    scales = derivative_scale_row(A.interp_dims[d], idx[d], 1, T)
+    R = raw_workspace_type(A, T)
+    capacity = max(1, div(16384, sizeof(T) + (R === T ? 0 : sizeof(R))))
+    halo = ntuple(d -> orders[d] + 1, Val(N))
+    if prod(halo) > capacity
+        return wide_halo_derivative(A, idx, orders, weights, out_index, T, Val(sizes))
+    end
+    extent = halo
+    for d in 1:N
+        if orders[d] > 0
+            available = div(capacity, div(prod(extent), extent[d]))
+            old_extent = extent
+            extent = ntuple(k -> k == d ? min(sizes[d], available) : old_extent[k], Val(N))
+        end
+    end
+    tile_extent = extent
+    interior = ntuple(d -> tile_extent[d] - orders[d], Val(N))
+    counts = ntuple(d -> cld(sizes[d] - orders[d], interior[d]), Val(N))
+    block = isbitstype(T) ? StackWorkspace{capacity, T}() : Vector{T}(undef, capacity)
+    raw = R === T ? block : (isbitstype(R) ? StackWorkspace{capacity, R}() : Vector{R}(undef, capacity))
+    first_scales = map((dim, span) -> derivative_scale_row(dim, span, 1, T), A.interp_dims, idx)
     result = zero(T)
-    for I in CartesianIndices(ntuple(k -> k == d ? (1:1) : (1:sizes[k]), Val(N)))
-        workspace_set!(block, zero(T), 1)
-        for j in 2:sizes[d]
-            cp = ntuple(k -> idx[k] - sizes[k] + (k == d ? j : I[k]), Val(N))
-            prev = ntuple(k -> cp[k] - Int(k == d), Val(N))
-            delta = control_delta(A.u[cp..., out_index...], A.u[prev..., out_index...], T)
-            workspace_set!(block, delta * scales[j], j)
-        end
-        difference_block_axis!(block, A.interp_dims[d], idx[d], order, 2, T, Val(1), Val((sizes[d],)))
-        line = zero(T)
-        for j in (order + 1):sizes[d]
-            line += T(weights[d][j]) * workspace_get(block, j)
-        end
-        factor = prod(ntuple(k -> k == d ? one(T) : T(weights[k][I[k]]), Val(N)))
-        result += factor * line
+    for tile in CartesianIndices(counts)
+        first = ntuple(d -> (tile[d] - 1) * interior[d] + 1, Val(N))
+        shape = ntuple(d -> min(tile_extent[d], sizes[d] - first[d] + 1), Val(N))
+        result += derivative_tile!(block, raw, A, idx, orders, weights, first_scales, out_index, T, R, sizes, first, shape)
     end
     return result
 end
 
-@noinline function stream_mixed_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
+@inline raw_workspace_type(A, ::Type{T}) where {T} =
+    eltype(A.u) <: Integer ? promote_type(Int128, widen(signed(eltype(A.u)))) : T
+
+@generated function derivative_tile!(block, raw, A::NDInterpolation{N}, idx, orders, weights, first_scales, out_index, ::Type{T}, ::Type{R}, sizes, first, shape) where {T, R, N}
+    phases = Expr[]
+    for d in 1:N
+        push!(phases, :(orders[$d] > 0 && tile_raw_axis!(raw, shape, Val($d))))
+    end
+    if R !== T
+        push!(
+            phases, quote
+                for i in 1:prod(shape)
+                    workspace_set!(block, T(workspace_get(raw, i)), i)
+                end
+            end
+        )
+    end
+    for d in 1:N
+        push!(phases, :(orders[$d] > 0 && tile_scale_axis!(block, first_scales[$d], shape, first[$d], Val($d))))
+    end
+    for d in 1:N
+        push!(phases, :(tile_higher_axis!(block, A.interp_dims[$d], idx[$d], orders[$d], shape, first[$d], T, Val($d))))
+    end
+    return quote
+        $(Expr(:meta, :inline))
+        load_tile!(raw, A, idx, out_index, R, sizes, first, shape)
+        $(phases...)
+        contract_tile(block, orders, weights, T, first, shape)
+    end
+end
+
+@inline function load_tile!(block, A, idx, out_index, ::Type{T}, sizes::NTuple{N}, first, shape) where {T, N}
+    ranges = ntuple(d -> (idx[d] - sizes[d] + first[d]):(idx[d] - sizes[d] + first[d] + shape[d] - 1), Val(N))
+    checkbounds(A.u, ranges..., out_index...)
+    linear = LinearIndices(shape)
+    return @inbounds for I in CartesianIndices(shape)
+        cp = ntuple(d -> idx[d] - sizes[d] + first[d] + I[d] - 1, Val(N))
+        workspace_set!(block, T(A.u[cp..., out_index...]), linear[I])
+    end
+end
+
+@inline function tile_raw_axis!(block, shape::NTuple{N}, ::Val{d}) where {N, d}
+    step = prod(ntuple(k -> k < d ? shape[k] : 1, Val(N)))
+    for i in prod(shape):-1:1
+        if mod(div(i - 1, step), shape[d]) > 0
+            workspace_set!(block, workspace_get(block, i) - workspace_get(block, i - step), i)
+        end
+    end
+    return
+end
+
+@inline function tile_scale_axis!(block, scales, shape::NTuple{N}, first, ::Val{d}) where {N, d}
+    step = prod(ntuple(k -> k < d ? shape[k] : 1, Val(N)))
+    for i in 1:prod(shape)
+        j = mod(div(i - 1, step), shape[d]) + 1
+        if j > 1
+            workspace_set!(block, workspace_get(block, i) * scales[first + j - 1], i)
+        end
+    end
+    return
+end
+
+@inline function tile_higher_axis!(block, dim, idx, order, shape::NTuple{N}, first, ::Type{T}, ::Val{d}) where {T, N, d}
+    step = prod(ntuple(k -> k < d ? shape[k] : 1, Val(N)))
+    for r in 2:order
+        scales = derivative_scale_row(dim, idx, r, T)
+        for i in prod(shape):-1:1
+            j = mod(div(i - 1, step), shape[d]) + 1
+            if j > r
+                workspace_set!(block, (workspace_get(block, i) - workspace_get(block, i - step)) * scales[first + j - 1], i)
+            end
+        end
+    end
+    return
+end
+
+@inline function contract_tile(block, orders, weights, ::Type{T}, first::NTuple{N}, shape) where {T, N}
+    result = zero(T)
+    linear = LinearIndices(shape)
+    for I in CartesianIndices(ntuple(d -> (orders[d] + 1):shape[d], Val(N)))
+        factor = prod(ntuple(d -> T(weights[d][first[d] + I[d] - 1]), Val(N)))
+        result += factor * workspace_get(block, linear[I])
+    end
+    return result
+end
+
+# If even one output coefficient's halo exceeds the tile cap, evaluate
+# separable difference lines. Recursion is over dimensions, never orders;
+# every line is differenced by loops and needs only degree-sized storage.
+@noinline function wide_halo_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
     N = length(sizes)
-    scales = map((dim, span) -> derivative_scale_row(dim, span, 1, T), A.interp_dims, idx)
     result = zero(T)
     for I in CartesianIndices(ntuple(d -> (orders[d] + 1):sizes[d], Val(N)))
         cp = ntuple(d -> idx[d] - sizes[d] + I[d], Val(N))
+        coefficient = difference_lines(A, idx, cp, orders, out_index, T, Val(sizes), Val(N))
         factor = prod(ntuple(d -> T(weights[d][I[d]]), Val(N)))
-        result += factor * streamed_coefficient(A, idx, cp, orders, orders, scales, out_index, T, sizes)
+        result += factor * coefficient
     end
     return result
 end
 
-# Bounded recursion for the rare large mixed/higher-order case: no basis
-# contraction occurs until every finite difference in this coefficient is done.
-@noinline function streamed_coefficient(A, idx, cp, orders, levels, scales, out_index, ::Type{T}, sizes)::T where {T}
-    axis = findlast(>(1), levels)
-    if axis === nothing
-        raw = raw_control_difference(A, cp, orders, out_index, T, Val(length(cp)))
-        factor = prod(
-            ntuple(Val(length(cp))) do d
-                iszero(orders[d]) ? one(T) : scales[d][cp[d] - idx[d] + sizes[d]]
-            end
-        )
-        return raw * factor
+@noinline function difference_lines(A, idx, cp, orders, out_index, ::Type{T}, ::Val{sizes}, ::Val{d})::T where {T, sizes, d}
+    order = orders[d]
+    order <= 1 && return difference_lines(A, idx, cp, orders, out_index, T, Val(sizes), Val(d - 1))
+    line = isbitstype(T) ? StackWorkspace{sizes[d], T}() : Vector{T}(undef, sizes[d])
+    for j in 1:order
+        point = ntuple(k -> k == d ? cp[k] - order + j : cp[k], Val(length(cp)))
+        workspace_set!(line, difference_lines(A, idx, point, orders, out_index, T, Val(sizes), Val(d - 1)), j)
     end
-    lower = ntuple(d -> levels[d] - Int(d == axis), Val(length(cp)))
-    prev = ntuple(d -> cp[d] - Int(d == axis), Val(length(cp)))
-    right = streamed_coefficient(A, idx, cp, orders, lower, scales, out_index, T, sizes)
-    left = streamed_coefficient(A, idx, prev, orders, lower, scales, out_index, T, sizes)
-    q = sizes[axis] - levels[axis]
-    knots = A.interp_dims[axis].knots_all
-    K = derivative_work_type(eltype(knots))
-    dt = K(knots[cp[axis] + q]) - K(knots[cp[axis]])
-    return iszero(dt) ? zero(T) : (right - left) * (T(q) / dt)
+    for r in 2:order
+        scales = derivative_scale_row(A.interp_dims[d], idx[d], r, T)
+        for j in order:-1:r
+            workspace_set!(line, (workspace_get(line, j) - workspace_get(line, j - 1)) * scales[cp[d] - idx[d] + sizes[d] - order + j], j)
+        end
+    end
+    return workspace_get(line, order)
 end
 
-@noinline function raw_control_difference(A, cp, orders, out_index, ::Type{T}, ::Val{d}) where {T, d}
-    if iszero(orders[d])
-        return raw_control_difference(A, cp, orders, out_index, T, Val(d - 1))
+@inline function difference_lines(A, idx, cp, orders, out_index, ::Type{T}, ::Val{sizes}, ::Val{0}) where {T, sizes}
+    ranges = ntuple(d -> (cp[d] - Int(orders[d] > 0)):cp[d], Val(length(cp)))
+    checkbounds(A.u, ranges..., out_index...)
+    R = raw_workspace_type(A, T)
+    raw = T(first_raw_coefficient(A, cp, orders, out_index, R, Val(length(cp))))
+    for d in 1:length(cp)
+        if orders[d] > 0
+            p = sizes[d] - 1
+            knots = A.interp_dims[d].knots_all
+            K = derivative_work_type(eltype(knots))
+            dt = K(knots[cp[d] + p]) - K(knots[cp[d]])
+            raw *= iszero(dt) ? zero(T) : T(p) / dt
+        end
     end
-    prev = ntuple(k -> cp[k] - Int(k == d), Val(length(cp)))
-    right = raw_control_difference(A, cp, orders, out_index, T, Val(d - 1))
-    left = raw_control_difference(A, prev, orders, out_index, T, Val(d - 1))
-    return control_delta(right, left, T)
+    return T(raw)
 end
-@inline raw_control_difference(A, cp, orders, out_index, ::Type{T}, ::Val{0}) where {T} = A.u[cp..., out_index...]
+
+@noinline function first_raw_coefficient(A, cp, orders, out_index, ::Type{T}, ::Val{d}) where {T, d}
+    orders[d] == 0 && return first_raw_coefficient(A, cp, orders, out_index, T, Val(d - 1))
+    prev = ntuple(k -> cp[k] - Int(k == d), Val(length(cp)))
+    right = first_raw_coefficient(A, cp, orders, out_index, T, Val(d - 1))
+    left = first_raw_coefficient(A, prev, orders, out_index, T, Val(d - 1))
+    return T <: Integer ? T(right) - T(left) : control_delta(right, left, T)
+end
+@inline first_raw_coefficient(A, cp, orders, out_index, ::Type{T}, ::Val{0}) where {T} = A.u[cp..., out_index...]
 
 # Internal unchecked storage: every access is bounded by the local block
 # loops above. Public pointer APIs keep the buffer independent of compiler internals.
