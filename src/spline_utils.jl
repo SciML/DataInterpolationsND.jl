@@ -343,9 +343,6 @@ end
     return quote
         $(Expr(:meta, :noinline))
         degree = $degree
-        if iszero(orders[d])
-            return differenced_axis(A, idx, cp_index, orders, weights, out_index, T, Val(d - 1))
-        end
         first_index = idx[d] - degree
         control_points = $(Expr(:tuple, values...))
         return contract_differenced(
@@ -365,6 +362,7 @@ end
 
 derivative_work_type(::Type{T}) where {T} = T
 derivative_work_type(::Type{Float16}) = Float32
+derivative_work_type(::Type{Complex{Float16}}) = Complex{Float32}
 
 # Difference the local control points `derivative_order` times and contract them with `weights`
 @inline function contract_differenced(

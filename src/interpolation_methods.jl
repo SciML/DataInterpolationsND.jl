@@ -142,21 +142,21 @@ end
         degrees::NTuple{N_in, Int},
         weights
     ) where {N_in, N_out}
-    any(dim_in -> derivative_orders[dim_in] > degrees[dim_in], 1:N_in) && return out
-
     # The type the control points are converted to before differencing
-    T = derivative_work_type(promote_type(
+    T0 = promote_type(
         isconcretetype(eltype(A.u)) ? eltype(A.u) : Union{},
         map(eltype, weights)...,
         map(dim -> eltype(dim.knots_all), A.interp_dims)...
-    ))
-    any(map((order, weight) -> !iszero(order) && all(iszero, weight), derivative_orders, weights)) &&
-        return out
+    )
+    T = derivative_work_type(T0)
+    if any(map((order, weight) -> !iszero(order) && all(iszero, weight), derivative_orders, weights))
+        return iszero(N_out) ? zero(promote_type(typeof(out), T0)) : out
+    end
     # Use a scalar accumulator for each output component. In particular, do not
     # round each local contribution back to Float16 or allocate an output array
     # inside a device kernel.
     if iszero(N_out)
-        return convert(typeof(out), derivative_component(A, idx, derivative_orders, degrees, weights, (), T))
+        return convert(promote_type(typeof(out), T0), derivative_component(A, idx, derivative_orders, degrees, weights, (), T))
     end
     for J in CartesianIndices(out)
         out[J] = derivative_component(A, idx, derivative_orders, degrees, weights, Tuple(J), T)

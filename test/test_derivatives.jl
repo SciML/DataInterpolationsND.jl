@@ -233,3 +233,21 @@ end
         [f(x, y, z, w) for x in q, y in q, z in q, w in q]
     @test eval_unstructured(a; derivative_orders = (1, 0, 0, 0)) ≈ f.(q, q, q, q)
 end
+
+@testset "Scalar derivative result promotion" begin
+    for data in ([0, 1, 5], Real[0, 1, 5], Number[0, 1, 5])
+        d = BSplineInterpolationDimension([0.0, 2.0], 2;
+            t_eval = [1.0], max_derivative_order_eval = 1)
+        a = NDInterpolation(data, d)
+        @test a(1; derivative_orders = (1,)) === 2.5
+        @test a(1.0; derivative_orders = (1,)) === 2.5
+        @test a(0, (1,); derivative_orders = (1,)) === 2.5
+        @test only(eval_grid(a; derivative_orders = (1,))) === 2.5
+        @test only(eval_unstructured(a; derivative_orders = (1,))) === 2.5
+    end
+    for T in (Float16, Complex{Float16})
+        a = NDInterpolation(T[0, 512, 0],
+            BSplineInterpolationDimension(Float16[0, 1/128], 2))
+        @test a(Float16(63/16384); derivative_orders = (1,)) === T(2048)
+    end
+end
