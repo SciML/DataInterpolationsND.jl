@@ -112,7 +112,7 @@ end
                 A, t, idx, ntuple(_ -> 0, Val(N_in)), multi_point_index
             )
             T0 = promote_type(
-                isconcretetype(eltype(A.u)) ? eltype(A.u) : Union{},
+                derivative_control_type(A, idx, degrees),
                 map(eltype, weights)...,
                 map(dim -> eltype(dim.knots_all), interp_dims)...
             )
@@ -147,7 +147,7 @@ end
 end
 
 # BSpline partial derivative evaluation: the derivative of a BSpline is a BSpline of lower degree
-# with differenced control points, see `differenced_contraction`. The weights of these
+# with differenced control points. The weights of these
 # differenced control points are the last `degree - derivative_order + 1` entries of `weights`.
 @inline function _interpolate_derivative!(
         out,
@@ -159,10 +159,12 @@ end
     ) where {N_in, N_out}
     # The type the control points are converted to before differencing
     T0 = promote_type(
-        isconcretetype(eltype(A.u)) ? eltype(A.u) : Union{},
+        derivative_control_type(A, idx, degrees),
         map(eltype, weights)...,
         map(dim -> eltype(dim.knots_all), A.interp_dims)...
     )
+    seed_type = iszero(N_out) ? typeof(out) : eltype(out)
+    T0 = promote_type(T0, isconcretetype(seed_type) ? seed_type : Union{})
     T = derivative_work_type(T0)
     if any(map((order, weight) -> !iszero(order) && all(iszero, weight), derivative_orders, weights))
         return iszero(N_out) ? zero(promote_type(typeof(out), T0)) : out
@@ -179,27 +181,150 @@ end
     return out
 end
 
-@inline function derivative_component(
-        A::NDInterpolation{N_in}, idx, derivative_orders, degrees, weights, out_index, ::Type{T}
-    ) where {N_in, T}
-    work = zero(T)
-    # Contract undifferentiated axes after differencing to preserve small deltas.
-    for I in CartesianIndices(
-            ntuple(
-                d -> iszero(derivative_orders[d]) ? (1:(degrees[d] + 1)) : (1:1), N_in
-            )
-        )
-        B_product = prod(
-            ntuple(Val(N_in)) do d
-                iszero(derivative_orders[d]) ? T(weights[d][I[d]]) : one(T)
+# Abstract storage needs the actual participating controls, including typed zeros.
+function derivative_control_type(A::NDInterpolation{N}, idx, degrees) where {N}
+    isconcretetype(eltype(A.u)) && return eltype(A.u)
+    ranges = (
+        ntuple(d -> (idx[d] - degrees[d]):idx[d], N)...,
+        axes(A.u)[(N + 1):end]...,
+    )
+    T = Union{}
+    for I in CartesianIndices(ranges)
+        T = promote_type(T, typeof(A.u[I]))
+    end
+    return T
+end
+
+@generated function derivative_component(
+        A::NDInterpolation{N, NO, ID, C, U, Dims}, idx, orders, degrees, weights, out_index, ::Type{T}
+    ) where {N, NO, ID, C, U, Dims, T}
+    sizes = ntuple(d -> Dims.parameters[d].parameters[end] + 1, N)
+    return :(block_derivative(A, idx, orders, weights, out_index, T, Val($sizes)))
+end
+
+# A compact local control block: difference every active axis before any basis
+# contraction. Loops keep generated code linear in the number of axes.
+@generated function block_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
+    N = length(sizes)
+    phases = Expr[]
+    for d in 1:N
+        scale_name = Symbol(:scales_, d)
+        push!(
+            phases, quote
+                $scale_name = derivative_scales(A.interp_dims[$d], idx[$d], orders[$d], T)
+                if first_axis == $d
+                    load_derivative_block!(block, A, idx, out_index, $scale_name[1], T, Val($d), Val($sizes))
+                end
             end
         )
-        cp_index = ntuple(d -> idx[d] + I[d] - degrees[d] - 1, N_in)
-        work += B_product * differenced_contraction(
-            A, idx, cp_index, derivative_orders, weights, out_index, T
+    end
+    for d in 1:N
+        scale_name = Symbol(:scales_, d)
+        push!(
+            phases, :(
+                difference_block_axis!(
+                    block, $scale_name, orders[$d],
+                    first_axis == $d ? 2 : 1, Val($d), Val($sizes)
+                )
+            )
         )
     end
-    return work
+    return quote
+        $(Expr(:meta, :noinline))
+        first_axis = findfirst(>(0), orders)
+        block = if !isbitstype(T)
+            Array{T}(undef, $sizes)
+        elseif $(prod(sizes)) <= 32
+            tuple_workspace(T, Val($(prod(sizes))))
+        else
+            MArray{Tuple{$(sizes...)}, T}(undef)
+        end
+        $(phases...)
+        contract_derivative_block(block, orders, weights, T, Val($sizes))
+    end
+end
+
+@inline function contract_derivative_block(block, orders, weights, ::Type{T}, ::Val{sizes}) where {T, sizes}
+    N = length(sizes)
+    result = zero(T)
+    @inbounds for I in CartesianIndices(ntuple(k -> (orders[k] + 1):sizes[k], Val(N)))
+        factor = prod(ntuple(k -> T(weights[k][I[k]]), Val(N)))
+        result += factor * workspace_get(block, LinearIndices(sizes)[I])
+    end
+    return result
+end
+
+@inline function difference_block_axis!(block, scales, order, start, ::Val{d}, ::Val{sizes}) where {d, sizes}
+    step = prod(sizes[1:(d - 1)])
+    return @inbounds for r in start:order
+        for i in length(block):-1:1
+            j = mod(div(i - 1, step), sizes[d]) + 1
+            if j > r
+                workspace_set!(block, (workspace_get(block, i) - workspace_get(block, i - step)) * scales[r][j], i)
+            end
+        end
+    end
+end
+
+@inline function load_derivative_block!(block, A, idx, out_index, scales, ::Type{T}, ::Val{d}, ::Val{sizes}) where {T, d, sizes}
+    N = length(sizes)
+    return @inbounds for I in CartesianIndices(sizes)
+        if I[d] > 1
+            cp = ntuple(k -> idx[k] - sizes[k] + I[k], Val(N))
+            prev = ntuple(k -> cp[k] - Int(k == d), Val(N))
+            workspace_set!(block, control_delta(A.u[cp..., out_index...], A.u[prev..., out_index...], T) * scales[I[d]], LinearIndices(sizes)[I])
+        else
+            workspace_set!(block, zero(T), LinearIndices(sizes)[I])
+        end
+    end
+end
+
+# Small tuple workspaces also permit scalar replacement when bounds checks
+# are forced on (as in Pkg.test). Larger blocks use contiguous stack storage.
+mutable struct TupleWorkspace{L, T}
+    data::NTuple{L, T}
+end
+@inline tuple_workspace(::Type{T}, ::Val{L}) where {T, L} =
+    TupleWorkspace(ntuple(_ -> zero(T), Val(L)))
+Base.length(::TupleWorkspace{L}) where {L} = L
+@inline workspace_get(block::TupleWorkspace, i) = block.data[i]
+@inline function workspace_set!(block::TupleWorkspace{L, T}, value, i) where {L, T}
+    values = block.data
+    block.data = ntuple(k -> k == i ? T(value) : values[k], Val(L))
+    return nothing
+end
+
+@inline function workspace_get(block, i)
+    return @inbounds block[i]
+end
+@inline function workspace_set!(block, value, i)
+    @inbounds block[i] = value
+    return nothing
+end
+
+@inline control_delta(a, b, ::Type{T}) where {T} = T(a) - T(b)
+@inline control_delta(a::Integer, b::Integer, ::Type{T}) where {T} =
+    T(widen(signed(typeof(a)))(a) - widen(signed(typeof(b)))(b))
+
+@generated function derivative_scales(dim::D, idx, order, ::Type{T}) where {D, T}
+    p = D.parameters[end]
+    rows = map(1:p) do r
+        values = map(1:(p + 1)) do j
+            j <= r && return :(zero(T))
+            quote
+                if $r > order
+                    zero(T)
+                else
+                    i = idx - $p + $(j - 1)
+                    K = derivative_work_type(eltype(dim.knots_all))
+                    dt = K(dim.knots_all[i + $(p - r + 1)]) - K(dim.knots_all[i])
+                    iszero(dt) ? zero(T) : T($(p - r + 1)) / dt
+                end
+            end
+        end
+        Expr(:tuple, values...)
+    end
+    return Expr(:tuple, rows...)
 end
 
 # NURBS evaluation

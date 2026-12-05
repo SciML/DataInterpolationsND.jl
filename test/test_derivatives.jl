@@ -246,6 +246,12 @@ end
     @test eval_grid(a; derivative_orders = (1, 0, 0, 0)) ≈
         [f(x, y, z, w) for x in q, y in q, z in q, w in q]
     @test eval_unstructured(a; derivative_orders = (1, 0, 0, 0)) ≈ f.(q, q, q, q)
+    g(x, y, z, w) = 3x^3 * y^3 * z^3 * w^2
+    @test a((0.2, 0.4, 0.6, 0.8); derivative_orders = (0, 0, 0, 1)) ≈ g(0.2, 0.4, 0.6, 0.8)
+    @test eval_grid(a; derivative_orders = (0, 0, 0, 1)) ≈
+        [g(x, y, z, w) for x in q, y in q, z in q, w in q]
+    @test eval_unstructured(a; derivative_orders = (0, 0, 0, 1)) ≈ g.(q, q, q, q)
+
 end
 
 @testset "Scalar derivative result promotion" begin
@@ -274,5 +280,66 @@ end
         )
         @test a(Float16(63 / 16384); derivative_orders = (1,)) === T(2048)
         @test a(Float16(63 / 16384); derivative_orders = (3,)) === zero(T)
+    end
+end
+
+@testset "Derivative accumulation precision" begin
+    x = BSplineInterpolationDimension(
+        Float32[0, 1], 1;
+        t_eval = Float32[0.5], max_derivative_order_eval = 1
+    )
+    y = BSplineInterpolationDimension(Float32[0, 1], 2; t_eval = Float32[0.5])
+    u = Float32[0 0 0; 1 2.0^-26 -1]
+    scalar = NDInterpolation(u, (x, y))
+    a = NDInterpolation(reshape(u, 2, 3, 1), (x, y))
+    @test scalar(0.0, (0.5f0, 0.5f0); derivative_orders = (1, 0)) === 2.0^-27
+    @test only(a(zeros(1), 0.5f0, 0.5f0; derivative_orders = (1, 0))) === 2.0^-27
+    @test only(eval_grid!(zeros(1, 1, 1), a; derivative_orders = (1, 0))) === 2.0^-27
+    @test only(eval_unstructured!(zeros(1, 1), a; derivative_orders = (1, 0))) === 2.0^-27
+end
+
+@testset "Mixed partial cancellation" begin
+    u = Float32[0 0; 1048576 1048577; 0 2]
+    for transpose_axes in (false, true)
+        q = transpose_axes ? (0.375f0, 0.09f0) : (0.09f0, 0.375f0)
+        p = transpose_axes ? (1, 2) : (2, 1)
+        dims = ntuple(
+            d -> BSplineInterpolationDimension(
+                Float32[0, 1], p[d];
+                t_eval = [q[d]], max_derivative_order_eval = 1
+            ), 2
+        )
+        a = NDInterpolation(transpose_axes ? permutedims(u) : u, dims)
+        @test a(q; derivative_orders = (1, 1)) === 2.0f0
+        @test only(eval_grid(a; derivative_orders = (1, 1))) === 2.0f0
+        @test only(eval_unstructured(a; derivative_orders = (1, 1))) === 2.0f0
+    end
+end
+
+@testset "Abstract complex and arbitrary precision controls" begin
+    d = BSplineInterpolationDimension(
+        [0.0, 1.0], 1; t_eval = [0.5],
+        max_derivative_order_eval = 1, extrapolation = ExtrapolationType.Constant
+    )
+    a = NDInterpolation(Number[0, 1 + im], d)
+    @test a(0.5; derivative_orders = (1,)) === 1.0 + 1.0im
+    @test a(0.5; derivative_orders = (2,)) === 0.0 + 0.0im
+    @test a(2.0; derivative_orders = (1,)) === 0.0 + 0.0im
+    @test only(eval_grid!(zeros(ComplexF64, 1), a; derivative_orders = (1,))) === 1.0 + 1.0im
+    @test only(eval_unstructured!(zeros(ComplexF64, 1), a; derivative_orders = (1,))) === 1.0 + 1.0im
+    v = big(1) + big(2.0)^-80
+    b = NDInterpolation(Number[big(0), v], d)
+    @test b(0.5; derivative_orders = (1,)) == v
+    @test only(eval_grid!(zeros(BigFloat, 1), b; derivative_orders = (1,))) == v
+    @test only(eval_unstructured!(zeros(BigFloat, 1), b; derivative_orders = (1,))) == v
+end
+
+@testset "Integer control differences before conversion" begin
+    d = BSplineInterpolationDimension(Float32[0, 0.5], 1)
+    for (u, slope) in (
+            (Int32[16777216, 16777217], 2.0f0),
+            (UInt32[16777217, 16777216], -2.0f0),
+        )
+        @test NDInterpolation(u, d)(0.25f0; derivative_orders = (1,)) === slope
     end
 end
