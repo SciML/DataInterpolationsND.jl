@@ -29,10 +29,11 @@ function cox_de_boor(
         zero(T)
     else
         i = idx + k - degree - 1
-        tᵢ = knots_all[i]
-        tᵢ₊₁ = knots_all[i + 1]
-        tᵢ₊ₚ = knots_all[i + d]
-        tᵢ₊ₚ₊₁ = knots_all[i + d + 1]
+        K = derivative_work_type(eltype(knots_all))
+        tᵢ = K(knots_all[i])
+        tᵢ₊₁ = K(knots_all[i + 1])
+        tᵢ₊ₚ = K(knots_all[i + d])
+        tᵢ₊ₚ₊₁ = K(knots_all[i + d + 1])
         if deriv
             T(
                 d * (
@@ -62,16 +63,21 @@ get_degree(::BSplineInterpolationDimension{<:Any, <:Any, <:Any, <:Any, <:Any, D}
 #          ⋮
 # (Bⱼ₋ₚ ₚ, Bⱼ₋ₚ₊₁ ₚ, …, Bⱼₚ, 0)
 #
-# The trailing zero is just a convenience for the algorithm and is removed in the output.
-# The degree `p` is a type parameter of the interpolation dimension, so these tuples have a
-# length known at compile time.
+# The trailing zero is just a convenience for the algorithm and is removed in the output
+#
+# If `reduce_degree` is `true`, then instead of the derivatives of the degree `p` basis functions
+# the values of the degree `p - derivative_order` basis functions are returned, in the last
+# `p - derivative_order + 1` entries of the output. These are the weights of the differenced
+# control points, see `differenced_contraction`.
+# The degree is a type parameter, so the tuple length is known at compile time.
 function get_basis_function_values(
         itp_dim::BSplineInterpolationDimension,
         t::T_t,
         idx::Integer,
         derivative_order::Integer,
         multi_point_index::Nothing,
-        dim_in::Integer
+        dim_in::Integer,
+        reduce_degree::Bool = false
     ) where {T_t <: Number}
     (; knots_all) = itp_dim
     degree = get_degree(itp_dim)
@@ -103,12 +109,18 @@ function get_basis_function_values(
         else
             derivative_order > 1 && return ntuple(_ -> _zero, degree_plus_1)
             edge = boundary + zero(t)
+            if derivative_order == 1
+                derivative_weights = _compute_basis_function_values(
+                    basis_function_values, knots_all, edge, idx, degree, 1, degree_plus_2,
+                    reduce_degree
+                )
+                return _drop_last(derivative_weights)
+            end
             slope = _compute_basis_function_values(
-                basis_function_values, knots_all, edge, idx, degree, 1, degree_plus_2
+                basis_function_values, knots_all, edge, idx, degree, 1, degree_plus_2, false
             )
-            derivative_order == 1 && return _drop_last(slope)
             values = _compute_basis_function_values(
-                basis_function_values, knots_all, edge, idx, degree, 0, degree_plus_2
+                basis_function_values, knots_all, edge, idx, degree, 0, degree_plus_2, false
             )
             return ntuple(i -> values[i] + (t - edge) * slope[i], degree_plus_1)
         end
@@ -117,7 +129,8 @@ function get_basis_function_values(
     # Higher order basis function values
     # Use a helper function to avoid capturing mutable variables in closures
     basis_function_values = _compute_basis_function_values(
-        basis_function_values, knots_all, t_eval, idx, degree, derivative_order, degree_plus_2
+        basis_function_values, knots_all, t_eval, idx, degree, derivative_order, degree_plus_2,
+        reduce_degree
     )
 
     return _drop_last(basis_function_values)
@@ -128,9 +141,12 @@ _drop_last(values::NTuple{N, Any}) where {N} = ntuple(i -> values[i], Val(N - 1)
 
 # Helper function to avoid type instability from captured variables in closures
 function _compute_basis_function_values(
-        basis_function_values, knots_all, t, idx, degree, derivative_order, degree_plus_2
+        basis_function_values, knots_all, t, idx, degree, derivative_order, degree_plus_2,
+        reduce_degree
     )
-    for d in 1:degree
+    # Stopping after `degree - derivative_order` steps gives the lower degree basis function values
+    n_steps = reduce_degree ? degree - derivative_order : degree
+    for d in 1:n_steps
         deriv = d > degree - derivative_order
         # Create a local copy for the closure to capture
         bfv = basis_function_values
@@ -142,9 +158,25 @@ function _compute_basis_function_values(
     return basis_function_values
 end
 
-# Get the basis function values for one point in an
+# The weights of the (differenced) control points for evaluating the `derivative_order`-th
+# derivative along this dimension: the degree `p - derivative_order` basis function values,
+# see `get_basis_function_values`. For multi point evaluation these are precomputed.
+function get_spline_weights(
+        itp_dim::BSplineInterpolationDimension,
+        t::Number,
+        idx::Integer,
+        derivative_order::Integer,
+        multi_point_index::Nothing,
+        dim_in::Integer
+    )
+    return get_basis_function_values(
+        itp_dim, t, idx, derivative_order, multi_point_index, dim_in, true
+    )
+end
+
+# Get the precomputed weights for one point in an
 # unstructured multi point evaluation (given by the scalar multi point index)
-function get_basis_function_values(
+function get_spline_weights(
         itp_dim::BSplineInterpolationDimension,
         t::Number,
         idx::Integer,
@@ -158,9 +190,9 @@ function get_basis_function_values(
     )
 end
 
-# Get the basis function values for one point in a
+# Get the precomputed weights for one point in a
 # grid evaluation (given by the tuple multi point index)
-function get_basis_function_values(
+function get_spline_weights(
         itp_dim::BSplineInterpolationDimension,
         t::Number,
         idx::Integer,
@@ -174,17 +206,17 @@ function get_basis_function_values(
     )
 end
 
-# Get all basis function values to evaluate a BSpline interpolation in t
-function get_basis_function_values_all(
+# Get the weights for all dimensions to evaluate a BSpline interpolation in t
+function get_spline_weights_all(
         A::NDInterpolation{N_in, N_out, <:BSplineInterpolationDimension},
         t::Tuple{Vararg{Number, N_in}},
         idx::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, <:Integer},
         multi_point_index
     ) where {N_in, N_out}
-    # `map` rather than indexing with `dim_in`, as the dimensions can differ in type (degree)
+    # Dimensions can have different degree types; map preserves specialization.
     return map(
-        (itp_dim, t_, idx_, derivative_order, dim_in) -> get_basis_function_values(
+        (itp_dim, t_, idx_, derivative_order, dim_in) -> get_spline_weights(
             itp_dim, t_, idx_, derivative_order, multi_point_index, dim_in
         ),
         A.interp_dims, t, idx, derivative_orders, ntuple(identity, Val(N_in))
@@ -210,7 +242,7 @@ end
         i,
         :,
         derivative_order_plus_1,
-    ] .= get_basis_function_values(
+    ] .= get_spline_weights(
         itp_dim,
         itp_dim.t_eval[i],
         itp_dim.idx_eval[i],
@@ -243,16 +275,29 @@ function Base.getindex(bfv::BasisFunctionVector, j)
     (; itp_dim, i, derivative_order_eval) = bfv
     (; basis_function_eval, idx_eval, degree) = itp_dim
     idx = idx_eval[j]
-    return if i ≤ idx ≤ i + degree
-        basis_function_eval[j, degree + i - idx + 1, derivative_order_eval + 1]
+    T = eltype(basis_function_eval)
+    return if !(i ≤ idx ≤ i + degree)
+        zero(T)
+    elseif iszero(derivative_order_eval)
+        basis_function_eval[j, degree + i - idx + 1, 1]
     else
-        zero(eltype(basis_function_eval))
+        # For derivatives `basis_function_eval` holds the lower degree basis function values
+        T(
+            get_basis_function_values(
+                itp_dim, itp_dim.t_eval[j], idx, derivative_order_eval, nothing, 0
+            )[degree + i - idx + 1]
+        )
     end
 end
 
 function get_n_basis_functions(itp_dim::BSplineInterpolationDimension)
     return length(itp_dim.knots_all) - itp_dim.degree - 1
 end
+
+# Half precision arithmetic needs a wider derivative workspace.
+derivative_work_type(::Type{T}) where {T} = T
+derivative_work_type(::Type{Float16}) = Float32
+derivative_work_type(::Type{Complex{Float16}}) = Complex{Float32}
 
 """
     NURBSWeights(weights::AbstractArray)
