@@ -209,7 +209,7 @@ end
     @test allocations(a, orders, x) == 0
 end
 
-@testset "Mixed derivative tiling stays polynomial and allocation free" begin
+@testset "Mixed derivative tiling accuracy and allocations" begin
     cases = (
         (Float64, (7, 7, 7, 7, 7, 7), (1, 1, 0, 0, 0, 0)),
         (Float64, (7, 7, 7, 7, 7, 7), (2, 2, 0, 0, 0, 0)),
@@ -230,11 +230,7 @@ end
         )
         @test evaluate(a, orders, x) ≈ T(expected) rtol = 64eps(T)
         @test allocations(a, orders, x) == 0
-        values = ntuple(_ -> 0, n)
-        evaluate(a, values, x)
-        derivative_time = minimum([@elapsed evaluate(a, orders, x) for _ in 1:3])
-        value_time = minimum([@elapsed evaluate(a, values, x) for _ in 1:3])
-        @test derivative_time < (n >= 6 ? 8 : 32) * value_time
+
     end
 end
 

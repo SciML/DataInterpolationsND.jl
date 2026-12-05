@@ -412,3 +412,37 @@ end
     a = NDInterpolation(u, dims)
     @test a(ntuple(_ -> 0.5, n); derivative_orders = ntuple(_ -> 1, n)) === -65280.0
 end
+
+function capped_derivative(a, x, orders, limit)
+    idx = DataInterpolationsND.get_idx(a.interp_dims, x)
+    weights = DataInterpolationsND.get_spline_weights_all(a, x, idx, orders, nothing)
+    sizes = map(d -> DataInterpolationsND.get_degree(d) + 1, a.interp_dims)
+    return DataInterpolationsND.block_derivative(
+        a, idx, orders, weights, (), Float64, Val(sizes), limit
+    )
+end
+capped_allocations(a, x, orders, limit) = @allocated capped_derivative(a, x, orders, limit)
+
+@testset "Random controls across tile boundaries and wide halos" begin
+    rng = Xoshiro(73)
+    knots = [0.0, 0.2, 0.7, 1.0]
+    for (degrees, orders, bytes) in (
+            ((3, 3, 2), (1, 2, 0), 64),
+            ((4, 5, 3), (2, 2, 0), 128),
+            ((3, 3, 2), (2, 2, 1), 64),
+        )
+        dims = map(p -> BSplineInterpolationDimension(knots, p), degrees)
+        bigdims = map(p -> BSplineInterpolationDimension(BigFloat.(knots), p), degrees)
+        shape = map(DataInterpolationsND.get_n_basis_functions, dims)
+        u = randn(rng, shape...)
+        a = NDInterpolation(u, dims)
+        reference = NDInterpolation(BigFloat.(u), bigdims)
+        for _ in 1:4
+            x = Tuple(0.1 .+ 0.8 .* rand(rng, 3))
+            expected = reference(BigFloat.(x); derivative_orders = orders)
+            @test a(x; derivative_orders = orders) ≈ expected rtol = 2.0e-10
+            @test capped_derivative(a, x, orders, Val(bytes)) ≈ expected rtol = 2.0e-10
+            @test capped_allocations(a, x, orders, Val(bytes)) == 0
+        end
+    end
+end

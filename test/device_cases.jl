@@ -63,6 +63,19 @@ function device_cases(to)
             end
         end
     end
+    @testset "Tiled mixed derivatives" begin
+        dims = ntuple(
+            _ -> BSplineInterpolationDimension(
+                to([0.0, 1.0]), 3;
+                t_eval = to([0.5]), max_derivative_order_eval = 1
+            ), 6
+        )
+        u = zeros(ntuple(_ -> 4, 6)); u[end] = 1
+        a = NDInterpolation(to(u), dims)
+        expected = 9 * 0.5^16
+        @test only(Array(eval_grid(a; derivative_orders = (1, 1, 0, 0, 0, 0)))) == expected
+        @test only(Array(eval_unstructured(a; derivative_orders = (1, 1, 0, 0, 0, 0)))) == expected
+    end
     return @testset "Device bilinear and vector batches" begin
         t = [0.0, 1.0]
         q = [0.25, 0.5, 0.75]

@@ -204,10 +204,10 @@ end
 
 # A compact local control block: difference every active axis before any basis
 # contraction. Loops keep generated code linear in the number of axes.
-@generated function block_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
+@generated function block_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}, ::Val{limit} = Val(16384)) where {T, sizes, limit}
     N = length(sizes)
-    if prod(sizes) * sizeof(T) > 16384
-        return :(stream_derivative(A, idx, orders, weights, out_index, T, Val($sizes)))
+    if prod(sizes) * sizeof(T) > limit
+        return :(stream_derivative(A, idx, orders, weights, out_index, T, Val($sizes), Val($limit)))
     end
     phases = Expr[]
     for d in 1:N
@@ -253,7 +253,7 @@ end
         first_axis = findfirst(>(0), orders)
         mixed = count(>(0), orders) > 1
         if mixed && eltype(A.u) <: Integer
-            return stream_derivative(A, idx, orders, weights, out_index, T, Val($sizes))
+            return stream_derivative(A, idx, orders, weights, out_index, T, Val($sizes), Val($limit))
         end
         block = if !isbitstype(T)
             Array{T}(undef, $sizes)
@@ -328,10 +328,10 @@ end
 # Large tensors are tiled over inactive axes, and over active axes when
 # necessary. Each output tile includes the finite-difference halo, so work is
 # polynomial in the orders and no coefficient is evaluated recursively.
-@noinline function stream_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
+@noinline function stream_derivative(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}, ::Val{limit} = Val(16384)) where {T, sizes, limit}
     N = length(sizes)
     R = raw_workspace_type(A, T)
-    capacity = max(1, div(16384, sizeof(T) + (R === T ? 0 : sizeof(R))))
+    capacity = max(1, div(limit, sizeof(T) + (R === T ? 0 : sizeof(R))))
     halo = ntuple(d -> orders[d] + 1, Val(N))
     if prod(halo) > capacity
         return wide_halo_derivative(A, idx, orders, weights, out_index, T, Val(sizes))
@@ -400,49 +400,72 @@ end
     end
 end
 
-@inline function tile_raw_axis!(block, shape::NTuple{N}, ::Val{d}) where {N, d}
-    step = prod(ntuple(k -> k < d ? shape[k] : 1, Val(N)))
-    for i in prod(shape):-1:1
-        if mod(div(i - 1, step), shape[d]) > 0
-            workspace_set!(block, workspace_get(block, i) - workspace_get(block, i - step), i)
-        end
-    end
-    return
+struct RawDifferenceOp end
+struct ScaleAxisOp{S}
+    scales::S
+    first::Int
+end
+struct HigherDifferenceOp{S}
+    scales::S
+    first::Int
 end
 
-@inline function tile_scale_axis!(block, scales, shape::NTuple{N}, first, ::Val{d}) where {N, d}
-    step = prod(ntuple(k -> k < d ? shape[k] : 1, Val(N)))
-    for i in 1:prod(shape)
-        j = mod(div(i - 1, step), shape[d]) + 1
-        if j > 1
-            workspace_set!(block, workspace_get(block, i) * scales[first + j - 1], i)
-        end
-    end
-    return
-end
+@inline (::RawDifferenceOp)(block, i, prev, j) =
+    workspace_set!(block, workspace_get(block, i) - workspace_get(block, prev), i)
+@inline (op::ScaleAxisOp)(block, i, prev, j) =
+    workspace_set!(block, workspace_get(block, i) * op.scales[op.first + j - 1], i)
+@inline (op::HigherDifferenceOp)(block, i, prev, j) =
+    workspace_set!(block, (workspace_get(block, i) - workspace_get(block, prev)) * op.scales[op.first + j - 1], i)
 
-@inline function tile_higher_axis!(block, dim, idx, order, shape::NTuple{N}, first, ::Type{T}, ::Val{d}) where {T, N, d}
-    step = prod(ntuple(k -> k < d ? shape[k] : 1, Val(N)))
-    for r in 2:order
-        scales = derivative_scale_row(dim, idx, r, T)
-        for i in prod(shape):-1:1
-            j = mod(div(i - 1, step), shape[d]) + 1
-            if j > r
-                workspace_set!(block, (workspace_get(block, i) - workspace_get(block, i - step)) * scales[first + j - 1], i)
+# Runtime axis and one non-inlined body per operation type keep compilation
+# independent of the axis position. Descending rows preserve each prior level.
+@noinline function axis_pass!(op::F, block, shape::NTuple{N}, d, lo) where {F, N}
+    stride = 1
+    for k in 1:(d - 1)
+        stride *= shape[k]
+    end
+    len = shape[d]
+    outer = 1
+    for k in (d + 1):N
+        outer *= shape[k]
+    end
+    for o in 0:(outer - 1)
+        base = o * stride * len
+        for j in len:-1:lo
+            off = base + (j - 1) * stride
+            for k in 1:stride
+                op(block, off + k, off + k - stride, j)
             end
         end
     end
-    return
+    return nothing
+end
+
+@inline function tile_raw_axis!(block, shape, ::Val{d}) where {d}
+    return axis_pass!(RawDifferenceOp(), block, shape, d, 2)
+end
+
+@inline function tile_scale_axis!(block, scales, shape, first, ::Val{d}) where {d}
+    return axis_pass!(ScaleAxisOp(scales, first), block, shape, d, 2)
+end
+
+@inline function tile_higher_axis!(block, dim, idx, order, shape, first, ::Type{T}, ::Val{d}) where {T, d}
+    for r in 2:order
+        scales = derivative_scale_row(dim, idx, r, T)
+        axis_pass!(HigherDifferenceOp(scales, first), block, shape, d, r + 1)
+    end
+    return nothing
 end
 
 @inline function contract_tile(block, orders, weights, ::Type{T}, first::NTuple{N}, shape) where {T, N}
+    inactive = prod(ntuple(d -> iszero(orders[d]) ? T(weights[d][first[d]]) : one(T), Val(N)))
     result = zero(T)
     linear = LinearIndices(shape)
     for I in CartesianIndices(ntuple(d -> (orders[d] + 1):shape[d], Val(N)))
-        factor = prod(ntuple(d -> T(weights[d][first[d] + I[d] - 1]), Val(N)))
+        factor = prod(ntuple(d -> iszero(orders[d]) ? one(T) : T(weights[d][first[d] + I[d] - 1]), Val(N)))
         result += factor * workspace_get(block, linear[I])
     end
-    return result
+    return inactive * result
 end
 
 # If even one output coefficient's halo exceeds the tile cap, evaluate
@@ -482,16 +505,26 @@ end
     checkbounds(A.u, ranges..., out_index...)
     R = raw_workspace_type(A, T)
     raw = T(first_raw_coefficient(A, cp, orders, out_index, R, Val(length(cp))))
-    for d in 1:length(cp)
-        if orders[d] > 0
-            p = sizes[d] - 1
-            knots = A.interp_dims[d].knots_all
-            K = derivative_work_type(eltype(knots))
-            dt = K(knots[cp[d] + p]) - K(knots[cp[d]])
-            raw *= iszero(dt) ? zero(T) : T(p) / dt
+    return scale_raw_coefficient(raw, A, cp, orders, T, Val(sizes))
+end
+
+@generated function scale_raw_coefficient(raw, A::NDInterpolation{N}, cp, orders, ::Type{T}, ::Val{sizes}) where {N, T, sizes}
+    phases = map(1:N) do d
+        p = sizes[d] - 1
+        quote
+            if orders[$d] > 0
+                knots = A.interp_dims[$d].knots_all
+                K = derivative_work_type(eltype(knots))
+                dt = K(knots[cp[$d] + $p]) - K(knots[cp[$d]])
+                raw *= iszero(dt) ? zero(T) : T($p) / dt
+            end
         end
     end
-    return T(raw)
+    return quote
+        $(Expr(:meta, :inline))
+        $(phases...)
+        T(raw)
+    end
 end
 
 @noinline function first_raw_coefficient(A, cp, orders, out_index, ::Type{T}, ::Val{d}) where {T, d}
@@ -509,12 +542,22 @@ mutable struct StackWorkspace{L, T}
     data::NTuple{L, T}
     StackWorkspace{L, T}() where {L, T} = new{L, T}()
 end
+@inline function axis_pass!(op::F, block::StackWorkspace{L, T}, shape::NTuple{N}, d, lo) where {F, L, T, N}
+    return GC.@preserve block axis_pass!(op, Ptr{T}(pointer_from_objref(block)), shape, d, lo)
+end
+
 Base.length(::StackWorkspace{L}) where {L} = L
 @inline function workspace_get(block::StackWorkspace{L, T}, i) where {L, T}
     return GC.@preserve block unsafe_load(Ptr{T}(pointer_from_objref(block)), i)
 end
 @inline function workspace_set!(block::StackWorkspace{L, T}, value, i) where {L, T}
     GC.@preserve block unsafe_store!(Ptr{T}(pointer_from_objref(block)), convert(T, value), i)
+    return nothing
+end
+
+@inline workspace_get(p::Ptr{T}, i) where {T} = unsafe_load(p, i)
+@inline function workspace_set!(p::Ptr{T}, value, i) where {T}
+    unsafe_store!(p, convert(T, value), i)
     return nothing
 end
 
@@ -531,7 +574,7 @@ end
     T(widen(signed(typeof(a)))(a) - widen(signed(typeof(b)))(b))
 
 # Construct only the row needed by this differencing pass.
-@inline function derivative_scale_row(dim, idx, r, ::Type{T}) where {T}
+@noinline function derivative_scale_row(dim, idx, r, ::Type{T}) where {T}
     p = get_degree(dim)
     K = derivative_work_type(eltype(dim.knots_all))
     return ntuple(Val(p + 1)) do j
