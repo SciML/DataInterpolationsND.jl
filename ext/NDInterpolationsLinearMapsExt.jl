@@ -5,9 +5,9 @@ using LinearMaps
 
 # A linear map interp.u -> grid evaluation
 function LinearMaps.LinearMap(
-        interp::NDInterpolation{N_in}, ::Val{:grid};
+        interp::NDInterpolation{N_in, N_out, ID}, ::Val{:grid};
         derivative_orders::NTuple{N_in, <:Integer} = ntuple(_ -> 0, N_in)
-) where {N_in}
+) where {N_in, N_out, ID}
     validate_derivative_orders(derivative_orders, interp)
 
     T = NDInterpolations.output_type(interp)
@@ -26,7 +26,10 @@ function LinearMaps.LinearMap(
         return out_flat
     end
 
+    ID <: LinearInterpolationDimension || return FunctionMap{T}(map!, N_output, N_input)
+
     function map_adjoint!(u_flat, out_flat)
+        fill!(u_flat, zero(eltype(u_flat)))
         u_reshaped = reshape(u_flat, size(interp.u))
         out_reshaped = reshape(out_flat, size_out)
 
