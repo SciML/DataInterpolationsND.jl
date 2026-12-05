@@ -50,3 +50,9 @@ pts_4d = [(x, 0.31, 0.57, 0.73) for x in range(0.01, 0.99; length = 600)]
 SUITE["4d"]["bspline_single_partial"] = @benchmarkable foreach(
     p -> $itp_4d(p; derivative_orders = (1, 0, 0, 0)), $pts_4d
 )
+SUITE["4d"]["bspline_last_partial"] = @benchmarkable foreach(
+    p -> $itp_4d(p; derivative_orders = (0, 0, 0, 1)), $pts_4d
+)
+SUITE["4d"]["bspline_mixed_partial"] = @benchmarkable foreach(
+    p -> $itp_4d(p; derivative_orders = (1, 1, 0, 0)), $pts_4d
+)

@@ -336,10 +336,14 @@ end
         idx, cp_index, orders, weights, out_index, ::Type{T}, ::Val{d}
     ) where {N_in, N_out, ID, C, U, Dims, T, d}
     degree = Dims.parameters[d].parameters[end]
-    values = [:(select_differenced_axis(
-        A, idx, $(Expr(:tuple, [k == d ? :(first_index + $(j - 1)) : :(cp_index[$k]) for k in 1:N_in]...)),
-        orders, weights, out_index, T, Val($(d - 1))
-    )) for j in 1:(degree + 1)]
+    values = [
+        :(
+            select_differenced_axis(
+                A, idx, $(Expr(:tuple, [k == d ? :(first_index + $(j - 1)) : :(cp_index[$k]) for k in 1:N_in]...)),
+                orders, weights, out_index, T, Val($(d - 1))
+            )
+        ) for j in 1:(degree + 1)
+    ]
     return quote
         $(Expr(:meta, :noinline))
         degree = $degree

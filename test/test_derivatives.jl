@@ -189,15 +189,23 @@ end
 
 @testset "Derivative arithmetic and storage types" begin
     for (knots, degree, data, q, expected) in (
-            (Float16[0, 1/128], 2, Float16[0, 512, 0],
-                Float16[1/256, 63/16384, 1/64], Float16[0, 2048, 0]),
-            (Float16[-65504, 65504], 1, Float16[-1, 1],
-                Float16[0], Float16[2 / 131008]),
-            (Float16[0, 1024], 1, Float16[49152, -49152],
-                Float16[512, 2048], Float16[-96, 0]),
+            (
+                Float16[0, 1 / 128], 2, Float16[0, 512, 0],
+                Float16[1 / 256, 63 / 16384, 1 / 64], Float16[0, 2048, 0],
+            ),
+            (
+                Float16[-65504, 65504], 1, Float16[-1, 1],
+                Float16[0], Float16[2 / 131008],
+            ),
+            (
+                Float16[0, 1024], 1, Float16[49152, -49152],
+                Float16[512, 2048], Float16[-96, 0],
+            ),
         )
-        d = BSplineInterpolationDimension(knots, degree; t_eval = q,
-            max_derivative_order_eval = 1, extrapolation = ExtrapolationType.Constant)
+        d = BSplineInterpolationDimension(
+            knots, degree; t_eval = q,
+            max_derivative_order_eval = 1, extrapolation = ExtrapolationType.Constant
+        )
         a = NDInterpolation(data, d)
         for (x, y) in zip(q, expected)
             @test a(x; derivative_orders = (1,)) === y
@@ -205,8 +213,10 @@ end
         @test eval_grid(a; derivative_orders = (1,)) == expected
         @test eval_unstructured(a; derivative_orders = (1,)) == expected
     end
-    d = BSplineInterpolationDimension([0.0, 1.0], 2;
-        t_eval = [0.5], max_derivative_order_eval = 1)
+    d = BSplineInterpolationDimension(
+        [0.0, 1.0], 2;
+        t_eval = [0.5], max_derivative_order_eval = 1
+    )
     for data in (Any[1, 2, 3], Real[1, 2.0, 3])
         a = NDInterpolation(reshape(data, 3, 1), d)
         out = zeros(1)
@@ -221,8 +231,12 @@ end
 
 @testset "4D cubic tensor partial" begin
     q = [0.2, 0.5, 0.8]
-    dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3;
-        t_eval = q, max_derivative_order_eval = 1), 4)
+    dims = ntuple(
+        _ -> BSplineInterpolationDimension(
+            [0.0, 1.0], 3;
+            t_eval = q, max_derivative_order_eval = 1
+        ), 4
+    )
     # Bernstein coefficients of x^3 y^3 z^3 w^3.
     u = zeros(4, 4, 4, 4)
     u[4, 4, 4, 4] = 1
@@ -236,18 +250,26 @@ end
 
 @testset "Scalar derivative result promotion" begin
     for data in ([0, 1, 5], Real[0, 1, 5], Number[0, 1, 5])
-        d = BSplineInterpolationDimension([0.0, 2.0], 2;
-            t_eval = [1.0], max_derivative_order_eval = 1)
+        d = BSplineInterpolationDimension(
+            [0.0, 2.0], 2;
+            t_eval = [1.0], max_derivative_order_eval = 1
+        )
         a = NDInterpolation(data, d)
         @test a(1; derivative_orders = (1,)) === 2.5
         @test a(1.0; derivative_orders = (1,)) === 2.5
         @test a(0, (1,); derivative_orders = (1,)) === 2.5
-        @test only(eval_grid(a; derivative_orders = (1,))) === 2.5
-        @test only(eval_unstructured(a; derivative_orders = (1,))) === 2.5
+        @test only(eval_grid!(zeros(1), a; derivative_orders = (1,))) === 2.5
+        @test only(eval_unstructured!(zeros(1), a; derivative_orders = (1,))) === 2.5
+        v = NDInterpolation(reshape(data, 3, 1), d)
+        @test only(v(zeros(1), 1; derivative_orders = (1,))) === 2.5
+        @test only(eval_grid!(zeros(1, 1), v; derivative_orders = (1,))) === 2.5
+        @test only(eval_unstructured!(zeros(1, 1), v; derivative_orders = (1,))) === 2.5
     end
     for T in (Float16, Complex{Float16})
-        a = NDInterpolation(T[0, 512, 0],
-            BSplineInterpolationDimension(Float16[0, 1/128], 2))
-        @test a(Float16(63/16384); derivative_orders = (1,)) === T(2048)
+        a = NDInterpolation(
+            T[0, 512, 0],
+            BSplineInterpolationDimension(Float16[0, 1 / 128], 2)
+        )
+        @test a(Float16(63 / 16384); derivative_orders = (1,)) === T(2048)
     end
 end

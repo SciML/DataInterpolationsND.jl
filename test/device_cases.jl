@@ -37,15 +37,23 @@ function device_cases(to)
     end
     @testset "Half precision derivative batches" begin
         for (knots, degree, data, q, expected) in (
-                (Float16[0, 1/128], 2, Float16[0, 512, 0],
-                    Float16[1/256, 63/16384, 1/64], Float16[0, 2048, 0]),
-                (Float16[-65504, 65504], 1, Float16[-1, 1],
-                Float16[0], Float16[2 / 131008]),
-            (Float16[0, 1024], 1, Float16[49152, -49152],
-                    Float16[512, 2048], Float16[-96, 0]),
+                (
+                    Float16[0, 1 / 128], 2, Float16[0, 512, 0],
+                    Float16[1 / 256, 63 / 16384, 1 / 64], Float16[0, 2048, 0],
+                ),
+                (
+                    Float16[-65504, 65504], 1, Float16[-1, 1],
+                    Float16[0], Float16[2 / 131008],
+                ),
+                (
+                    Float16[0, 1024], 1, Float16[49152, -49152],
+                    Float16[512, 2048], Float16[-96, 0],
+                ),
             )
-            d = BSplineInterpolationDimension(to(knots), degree; t_eval = to(q),
-                max_derivative_order_eval = 1, extrapolation = ExtrapolationType.Constant)
+            d = BSplineInterpolationDimension(
+                to(knots), degree; t_eval = to(q),
+                max_derivative_order_eval = 1, extrapolation = ExtrapolationType.Constant
+            )
             for vector_output in (false, true)
                 u = vector_output ? hcat(data, data) : data
                 result = vector_output ? hcat(expected, expected) : expected

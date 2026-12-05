@@ -35,6 +35,20 @@ using PrecompileTools: @compile_workload, @setup_workload
         interp_bspline(0.5, 0.5; derivative_orders = (1, 0))
         interp_bspline(0.5, 0.5; derivative_orders = (0, 1))
 
+        # Common cubic point calls, including every first partial in 1–3D.
+        # Compile value and derivative entry points together so a value query
+        # does not pay for the derivative branch on its first call.
+        for n in 1:3
+            cubic_dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), n)
+            cubic = NDInterpolation(rand(ntuple(_ -> 4, n)...), cubic_dims)
+            point = ntuple(_ -> 0.5, n)
+            cubic(point)
+            for axis in 1:n
+                orders = ntuple(d -> Int(d == axis), n)
+                cubic(point; derivative_orders = orders)
+            end
+        end
+
         # Multi-point evaluation (unstructured)
         t_eval = collect(range(0.1, 0.9, 3))
         dim1_mp = LinearInterpolationDimension(t1; t_eval = t_eval)
