@@ -29,10 +29,11 @@ function cox_de_boor(
         zero(T)
     else
         i = idx + k - degree - 1
-        tᵢ = knots_all[i]
-        tᵢ₊₁ = knots_all[i + 1]
-        tᵢ₊ₚ = knots_all[i + d]
-        tᵢ₊ₚ₊₁ = knots_all[i + d + 1]
+        K = derivative_work_type(eltype(knots_all))
+        tᵢ = K(knots_all[i])
+        tᵢ₊₁ = K(knots_all[i + 1])
+        tᵢ₊ₚ = K(knots_all[i + d])
+        tᵢ₊ₚ₊₁ = K(knots_all[i + d + 1])
         if deriv
             T(
                 d * (
@@ -314,39 +315,56 @@ end
 # This is O(p * k) work per dimension, and no temporaries other than tuples of length p + 1.
 # Values are converted to `T` before differencing, so that integer control points do not wrap
 # around and small float types do not overflow.
-# Unroll the dimension recursion so inference sees each local control-net shape.
-# Runtime recursion through growing index tuples loses specialization for mixed
-# degrees in three or more dimensions (and cannot be compiled for a GPU).
-@generated function differenced_contraction(
-        A::NDInterpolation{N_in, N_out, ID, C, U, Dims},
-        idx::NTuple{N_in, <:Integer},
-        cp_index::NTuple{N_in, <:Integer},
-        derivative_orders::NTuple{N_in, Int},
-        weights,
-        out_index::Tuple,
-        ::Type{T}
-    ) where {N_in, N_out, ID, C, U, Dims, T}
-    function contraction(d, tail)
-        d == 0 && return :(convert(T, A.u[$(tail...), out_index...]))
-        degree = Dims.parameters[d].parameters[end]
-        first_index = :(idx[$d] - $degree)
-        fixed = contraction(d - 1, [:(cp_index[$d]); tail])
-        local_values = [contraction(d - 1, [:($first_index + $(j - 1)); tail]) for j in 1:(degree + 1)]
-        control_tuple = Expr(:tuple, local_values...)
-        return quote
-            if iszero(derivative_orders[$d])
-                $fixed
-            else
-                control_points = $control_tuple
-                contract_differenced(
-                    control_points, A.interp_dims[$d].knots_all, $first_index,
-                    $degree, derivative_orders[$d], weights[$d], T
-                )
-            end
-        end
-    end
-    return contraction(N_in, Any[])
+# Each axis has one body, shared by the fixed and differenced branches.
+# Keep indices fixed-length and prohibit recursive inlining to bound generated code.
+@inline function differenced_contraction(A, idx, cp_index, orders, weights, out_index, ::Type{T}) where {T}
+    return select_differenced_axis(A, idx, cp_index, orders, weights, out_index, T, Val(length(idx)))
 end
+
+# Skip fixed axes before entering a non-inlined arithmetic body.
+@inline function select_differenced_axis(A, idx, cp_index, orders, weights, out_index, T, ::Val{d}) where {d}
+    if iszero(orders[d])
+        return select_differenced_axis(A, idx, cp_index, orders, weights, out_index, T, Val(d - 1))
+    end
+    return differenced_axis(A, idx, cp_index, orders, weights, out_index, T, Val(d))
+end
+@inline select_differenced_axis(A, idx, cp_index, orders, weights, out_index, T, ::Val{0}) =
+    differenced_axis(A, idx, cp_index, orders, weights, out_index, T, Val(0))
+
+@generated function differenced_axis(
+        A::NDInterpolation{N_in, N_out, ID, C, U, Dims},
+        idx, cp_index, orders, weights, out_index, ::Type{T}, ::Val{d}
+    ) where {N_in, N_out, ID, C, U, Dims, T, d}
+    degree = Dims.parameters[d].parameters[end]
+    values = [:(select_differenced_axis(
+        A, idx, $(Expr(:tuple, [k == d ? :(first_index + $(j - 1)) : :(cp_index[$k]) for k in 1:N_in]...)),
+        orders, weights, out_index, T, Val($(d - 1))
+    )) for j in 1:(degree + 1)]
+    return quote
+        $(Expr(:meta, :noinline))
+        degree = $degree
+        if iszero(orders[d])
+            return differenced_axis(A, idx, cp_index, orders, weights, out_index, T, Val(d - 1))
+        end
+        first_index = idx[d] - degree
+        control_points = $(Expr(:tuple, values...))
+        return contract_differenced(
+            control_points, A.interp_dims[d].knots_all, first_index, degree,
+            orders[$d], weights[$d], T
+        )
+    end
+end
+
+@inline function differenced_axis(
+        A::NDInterpolation{N_in, N_out, ID, C, U, Dims},
+        idx, cp_index, orders, weights, out_index, ::Type{T}, ::Val{0}
+    ) where {N_in, N_out, ID, C, U, Dims, T}
+    value = A.u[cp_index..., out_index...]
+    return convert(derivative_work_type(promote_type(T, typeof(value))), value)
+end
+
+derivative_work_type(::Type{T}) where {T} = T
+derivative_work_type(::Type{Float16}) = Float32
 
 # Difference the local control points `derivative_order` times and contract them with `weights`
 @inline function contract_differenced(
@@ -355,8 +373,9 @@ end
     for r in 1:derivative_order
         control_points = difference_control_points(control_points, knots, i_first, degree, r)
     end
-    out = zero(T)
-    for j in (derivative_order + 1):(degree + 1)
+    j_first = derivative_order + 1
+    out = weights[j_first] * control_points[j_first]
+    for j in (j_first + 1):(degree + 1)
         out += weights[j] * control_points[j]
     end
     return out
@@ -370,7 +389,8 @@ end
         P = control_points[j]
         j ≤ r && return P
         i = i_first + j - 1
-        Δt = knots[i + q] - knots[i]
+        K = derivative_work_type(eltype(knots))
+        Δt = K(knots[i + q]) - K(knots[i])
         ΔP = P - control_points[j - 1]
         # Δt = 0 only for basis functions that are identically zero
         q * (iszero(Δt) ? zero(ΔP) / oneunit(Δt) : ΔP / Δt)

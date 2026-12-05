@@ -186,3 +186,50 @@ end
     itp = NDInterpolation([zeros(20); 1.0], BSplineInterpolationDimension([0.0, 1.0], 20))
     @test itp(0.5; derivative_orders = (20,)) ≈ Float64(factorial(big(20)))
 end
+
+@testset "Derivative arithmetic and storage types" begin
+    for (knots, degree, data, q, expected) in (
+            (Float16[0, 1/128], 2, Float16[0, 512, 0],
+                Float16[1/256, 63/16384, 1/64], Float16[0, 2048, 0]),
+            (Float16[-65504, 65504], 1, Float16[-1, 1],
+                Float16[0], Float16[2 / 131008]),
+            (Float16[0, 1024], 1, Float16[49152, -49152],
+                Float16[512, 2048], Float16[-96, 0]),
+        )
+        d = BSplineInterpolationDimension(knots, degree; t_eval = q,
+            max_derivative_order_eval = 1, extrapolation = ExtrapolationType.Constant)
+        a = NDInterpolation(data, d)
+        for (x, y) in zip(q, expected)
+            @test a(x; derivative_orders = (1,)) === y
+        end
+        @test eval_grid(a; derivative_orders = (1,)) == expected
+        @test eval_unstructured(a; derivative_orders = (1,)) == expected
+    end
+    d = BSplineInterpolationDimension([0.0, 1.0], 2;
+        t_eval = [0.5], max_derivative_order_eval = 1)
+    for data in (Any[1, 2, 3], Real[1, 2.0, 3])
+        a = NDInterpolation(reshape(data, 3, 1), d)
+        out = zeros(1)
+        a(out, 0.5; derivative_orders = (1,))
+        @test out == [2.0]
+        @test eval_grid!(zeros(1, 1), a; derivative_orders = (1,)) == fill(2.0, 1, 1)
+        @test eval_unstructured!(zeros(1, 1), a; derivative_orders = (1,)) == fill(2.0, 1, 1)
+    end
+    a = NDInterpolation([0.0, 1.0], BSplineInterpolationDimension([0.0, 1.0], 1))
+    @test a(0.5; derivative_orders = (big(2)^64,)) == 0
+end
+
+@testset "4D cubic tensor partial" begin
+    q = [0.2, 0.5, 0.8]
+    dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3;
+        t_eval = q, max_derivative_order_eval = 1), 4)
+    # Bernstein coefficients of x^3 y^3 z^3 w^3.
+    u = zeros(4, 4, 4, 4)
+    u[4, 4, 4, 4] = 1
+    a = NDInterpolation(u, dims)
+    f(x, y, z, w) = 3x^2 * y^3 * z^3 * w^3
+    @test a((0.2, 0.4, 0.6, 0.8); derivative_orders = (1, 0, 0, 0)) ≈ f(0.2, 0.4, 0.6, 0.8)
+    @test eval_grid(a; derivative_orders = (1, 0, 0, 0)) ≈
+        [f(x, y, z, w) for x in q, y in q, z in q, w in q]
+    @test eval_unstructured(a; derivative_orders = (1, 0, 0, 0)) ≈ f.(q, q, q, q)
+end

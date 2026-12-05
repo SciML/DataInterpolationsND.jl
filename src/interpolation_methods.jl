@@ -104,6 +104,7 @@ end
 
     out = make_zero!!(out)
     degrees = ntuple(dim_in -> interp_dims[dim_in].degree, N_in)
+    any(d -> derivative_orders[d] > degrees[d], 1:N_in) && return out
     # For derivatives these are the lower degree basis function values (see `get_spline_weights`)
     basis_function_vals = get_spline_weights_all(
         A, t, idx, derivative_orders, multi_point_index
@@ -133,7 +134,7 @@ end
 # BSpline partial derivative evaluation: the derivative of a BSpline is a BSpline of lower degree
 # with differenced control points, see `differenced_contraction`. The weights of these
 # differenced control points are the last `degree - derivative_order + 1` entries of `weights`.
-function _interpolate_derivative!(
+@inline function _interpolate_derivative!(
         out,
         A::NDInterpolation{N_in, N_out},
         idx::NTuple{N_in, <:Integer},
@@ -144,40 +145,46 @@ function _interpolate_derivative!(
     any(dim_in -> derivative_orders[dim_in] > degrees[dim_in], 1:N_in) && return out
 
     # The type the control points are converted to before differencing
-    T = promote_type(
-        eltype(A.u),
+    T = derivative_work_type(promote_type(
+        isconcretetype(eltype(A.u)) ? eltype(A.u) : Union{},
         map(eltype, weights)...,
         map(dim -> eltype(dim.knots_all), A.interp_dims)...
-    )
+    ))
+    any(map((order, weight) -> !iszero(order) && all(iszero, weight), derivative_orders, weights)) &&
+        return out
+    # Use a scalar accumulator for each output component. In particular, do not
+    # round each local contribution back to Float16 or allocate an output array
+    # inside a device kernel.
+    if iszero(N_out)
+        return convert(typeof(out), derivative_component(A, idx, derivative_orders, degrees, weights, (), T))
+    end
+    for J in CartesianIndices(out)
+        out[J] = derivative_component(A, idx, derivative_orders, degrees, weights, Tuple(J), T)
+    end
+    return out
+end
 
-    # The dimensions with derivative order zero are contracted after differencing along the others,
-    # which keeps the rounding error relative to the size of the derivative
+@inline function derivative_component(
+        A::NDInterpolation{N_in}, idx, derivative_orders, degrees, weights, out_index, ::Type{T}
+    ) where {N_in, T}
+    work = zero(T)
+    # Contract undifferentiated axes after differencing to preserve small deltas.
     for I in CartesianIndices(
             ntuple(
-                dim_in -> iszero(derivative_orders[dim_in]) ? (1:(degrees[dim_in] + 1)) : (1:1),
-                N_in
+                d -> iszero(derivative_orders[d]) ? (1:(degrees[d] + 1)) : (1:1), N_in
             )
         )
         B_product = prod(
-            ntuple(Val(N_in)) do dim_in
-                iszero(derivative_orders[dim_in]) ? weights[dim_in][I[dim_in]] :
-                    one(eltype(weights[dim_in]))
+            ntuple(Val(N_in)) do d
+                iszero(derivative_orders[d]) ? T(weights[d][I[d]]) : one(T)
             end
         )
-        cp_index = ntuple(dim_in -> idx[dim_in] + I[dim_in] - degrees[dim_in] - 1, N_in)
-        if iszero(N_out)
-            out += B_product *
-                differenced_contraction(A, idx, cp_index, derivative_orders, weights, (), T)
-        else
-            for J in CartesianIndices(out)
-                out[J] += B_product * differenced_contraction(
-                    A, idx, cp_index, derivative_orders, weights, Tuple(J), T
-                )
-            end
-        end
+        cp_index = ntuple(d -> idx[d] + I[d] - degrees[d] - 1, N_in)
+        work += B_product * differenced_contraction(
+            A, idx, cp_index, derivative_orders, weights, out_index, T
+        )
     end
-
-    return out
+    return work
 end
 
 # NURBS evaluation
