@@ -25,7 +25,7 @@ run_qa(
                 :Dual, :value,
                 # StackWorkspace needs the same naturally aligned pointer access
                 # used by static array kernels on NVPTX.
-                :datatype_alignment, :pointerref, :pointerset,
+                :datatype_alignment, :Intrinsics,
             ),
         ),
     ),
