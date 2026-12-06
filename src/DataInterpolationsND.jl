@@ -90,12 +90,16 @@ end
 function (interp::NDInterpolation{N_in})(
         out::Union{Number, AbstractArray{<:Number}},
         t::Tuple{Vararg{Number, N_in}};
-        derivative_orders::NTuple{N_in, <:Integer} = ntuple(_ -> 0, N_in)
+        derivative_orders::Union{Nothing, NTuple{N_in, <:Integer}} = nothing
     ) where {N_in}
-    validate_derivative_orders(derivative_orders, interp)
+    orders = derivative_orders === nothing ? ntuple(_ -> 0, Val(N_in)) : derivative_orders
+    validate_derivative_orders(orders, interp)
     idx = get_idx(interp.interp_dims, t)
     @assert size(out) == size(interp.u)[(N_in + 1):end] "The size of out must match the size of the last N_out dimensions of u."
-    return _interpolate!(out, interp, t, idx, derivative_orders, nothing)
+    if derivative_orders === nothing
+        return _interpolate_value!(out, interp, t, idx, nothing)
+    end
+    return _interpolate!(out, interp, t, idx, orders, nothing)
 end
 
 # Out of place single input evaluation

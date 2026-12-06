@@ -230,7 +230,6 @@ end
         )
         @test evaluate(a, orders, x) ≈ T(expected) rtol = 64eps(T)
         @test allocations(a, orders, x) == 0
-
     end
 end
 
@@ -243,4 +242,29 @@ end
     x = ntuple(_ -> 0.5, n)
     @test evaluate(a, orders, x) == 6.0^n
     @test allocations(a, orders, x) == 0
+end
+
+evaluate_value(itp, t) = itp(t)
+value_allocations(itp, t) = @allocated evaluate_value(itp, t)
+
+@testset "Value-only point entry on large interpolants" begin
+    for degrees in (
+            (7, 7, 7, 7, 7, 7), ntuple(_ -> 3, 9),
+            (15, 15, 15), (32, 63), ntuple(_ -> 3, 6),
+        )
+        n = length(degrees)
+        dims = map(p -> BSplineInterpolationDimension([0.0, 1.0], p), degrees)
+        u = zeros(map(p -> p + 1, degrees)); u[end] = 1
+        a = NDInterpolation(u, dims)
+        x = ntuple(_ -> 0.5, n)
+        orders = ntuple(_ -> 0, n)
+        expected = 0.5^sum(degrees)
+        @test evaluate_value(a, x) === expected
+        @test value_allocations(a, x) == 0
+        @test a(x; derivative_orders = orders) === expected
+        vector = NDInterpolation(cat(u, 2u; dims = n + 1), dims)
+        buffer = zeros(2)
+        @test vector(buffer, x) === buffer
+        @test buffer == [expected, 2expected]
+    end
 end

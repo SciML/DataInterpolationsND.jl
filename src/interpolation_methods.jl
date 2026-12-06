@@ -89,6 +89,21 @@ function _interpolate!(
     return out
 end
 
+# A typed default at the public entry keeps plain value calls independent of
+# the derivative call graph. Other interpolation families keep their evaluator.
+@inline function _interpolate_value!(out, A::NDInterpolation{N}, t, idx, multi_point_index) where {N}
+    return _interpolate!(out, A, t, idx, ntuple(_ -> 0, Val(N)), multi_point_index)
+end
+
+@inline function _interpolate_value!(
+        out, A::NDInterpolation{N, NO, ID, EmptyCache}, t, idx, multi_point_index
+    ) where {N, NO, ID <: BSplineInterpolationDimension}
+    out = make_zero!!(out)
+    degrees = map(get_degree, A.interp_dims)
+    weights = get_spline_weights_all(A, t, idx, ntuple(_ -> 0, Val(N)), multi_point_index)
+    return contract_spline_value!(out, A, idx, degrees, weights)
+end
+
 # BSpline evaluation
 # Inlined, because the derivative branch would otherwise keep this from being inlined into the
 # evaluation kernels, which makes value evaluation noticeably slower in 1D.
@@ -131,6 +146,10 @@ end
         )
     end
 
+    return contract_spline_value!(out, A, idx, degrees, basis_function_vals)
+end
+
+@inline function contract_spline_value!(out, A::NDInterpolation{N_in, N_out}, idx, degrees, basis_function_vals) where {N_in, N_out}
     for I in CartesianIndices(ntuple(dim_in -> 1:(degrees[dim_in] + 1), N_in))
         B_product = prod(ntuple(dim_in -> basis_function_vals[dim_in][I[dim_in]], Val(N_in)))
         cp_index = ntuple(
@@ -428,6 +447,15 @@ end
     outer = 1
     for k in (d + 1):N
         outer *= shape[k]
+    end
+    if stride == 1
+        for o in 0:(outer - 1)
+            base = o * len
+            for j in len:-1:lo
+                op(block, base + j, base + j - 1, j)
+            end
+        end
+        return nothing
     end
     for o in 0:(outer - 1)
         base = o * stride * len
