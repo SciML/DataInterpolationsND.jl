@@ -44,7 +44,7 @@ function eval_unstructured!(
         out,
         interp,
         derivative_orders,
-        false,
+        Val(false),
         ndrange = size(out, 1)
     )
     synchronize(backend)
@@ -95,16 +95,20 @@ function eval_grid!(
         out,
         interp,
         derivative_orders,
-        true,
+        Val(true),
         ndrange = size(out)[1:N_in]
     )
     synchronize(backend)
     return out
 end
 
+# Do not constify the interpolation inside the kernel: adapting this wrapper
+# rebuilds it through validating constructors. B-spline size validation builds
+# an error string, and mixed degrees also require runtime tuple element-type
+# computation; neither operation is supported in CUDA device code.
 @kernel function eval_kernel(
         out,
-        @Const(A),
+        A,
         derivative_orders,
         eval_grid
     )
@@ -113,7 +117,7 @@ end
 
     k = @index(Global, NTuple)
 
-    if eval_grid
+    if eval_grid isa Val{true}
         t_eval = ntuple(i -> A.interp_dims[i].t_eval[k[i]], N_in)
         idx_eval = ntuple(i -> A.interp_dims[i].idx_eval[k[i]], N_in)
     else
@@ -121,13 +125,13 @@ end
         idx_eval = ntuple(i -> A.interp_dims[i].idx_eval[only(k)], N_in)
     end
 
-    # For unstructured evaluation (eval_grid=false), k is a 1-tuple containing
+    # For unstructured evaluation (eval_grid=Val(false)), k is a 1-tuple containing
     # the linear index. Convert to scalar for proper method dispatch in BSpline code.
-    multi_point_index = eval_grid ? k : only(k)
+    multi_point_index = eval_grid isa Val{true} ? k : only(k)
 
     if iszero(N_out)
         out[k...] = _interpolate!(
-            make_out(A, t_eval), A, t_eval, idx_eval, derivative_orders, multi_point_index
+            batch_seed(A, t_eval, eltype(out), derivative_orders), A, t_eval, idx_eval, derivative_orders, multi_point_index
         )
     else
         _interpolate!(
@@ -135,4 +139,11 @@ end
             A, t_eval, idx_eval, derivative_orders, multi_point_index
         )
     end
+end
+
+
+@inline batch_seed(A, t, T, orders) = make_out(A, t)
+@inline function batch_seed(A::NDInterpolation{N, 0, ID}, t, ::Type{T}, orders) where {N, ID <: BSplineInterpolationDimension, T}
+    seed = make_out(A, t)
+    return any(>(0), orders) && isconcretetype(T) ? zero(promote_type(typeof(seed), T)) : seed
 end

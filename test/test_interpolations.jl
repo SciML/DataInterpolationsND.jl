@@ -168,3 +168,103 @@ allocations(itp, derivative_orders, t) = @allocated evaluate(itp, derivative_ord
         end
     end
 end
+
+
+@testset "Large cubic derivative workspaces do not allocate" begin
+    for n in (3, 4, 6)
+        dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), n)
+        a = NDInterpolation(reshape(sin.(1:(4^n)), ntuple(_ -> 4, n)), dims)
+        x = ntuple(_ -> 0.42, n)
+        for orders in (
+                ntuple(d -> Int(d == 1), n),
+                ntuple(d -> Int(d == n), n), ntuple(d -> Int(d <= 2), n),
+            )
+            evaluate(a, orders, x)
+            @test allocations(a, orders, x) == 0
+        end
+    end
+end
+
+@testset "Large grids stream bounded derivative storage" begin
+    for (n, p) in ((6, 7), (9, 3))
+        dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], p), n)
+        u = zeros(ntuple(_ -> p + 1, n))
+        u[end] = 1
+        a = NDInterpolation(u, dims)
+        x = ntuple(_ -> 0.5, n)
+        for order in (1, 2)
+            orders = ntuple(d -> d == n ? order : 0, n)
+            expected = (order == 1 ? p : p * (p - 1)) * 0.5^(n * p - order)
+            @test evaluate(a, orders, x) ≈ expected
+            @test allocations(a, orders, x) == 0
+        end
+    end
+    # Large mixed case exercises the same streaming fallback.
+    dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), 7)
+    u = zeros(ntuple(_ -> 4, 7)); u[end] = 1
+    a = NDInterpolation(u, dims)
+    x = ntuple(_ -> 0.5, 7)
+    orders = (1, 0, 0, 0, 0, 0, 1)
+    @test evaluate(a, orders, x) ≈ 9 * 0.5^19
+    @test allocations(a, orders, x) == 0
+end
+
+@testset "Mixed derivative tiling accuracy and allocations" begin
+    cases = (
+        (Float64, (7, 7, 7, 7, 7, 7), (1, 1, 0, 0, 0, 0)),
+        (Float64, (7, 7, 7, 7, 7, 7), (2, 2, 0, 0, 0, 0)),
+        (Float64, ntuple(_ -> 3, 9), (1, 1, 0, 0, 0, 0, 0, 0, 0)),
+        (Float64, (15, 15, 15), (8, 8, 0)),
+        (Float64, (32, 63), (3, 3)),
+        (Float32, (63, 64), (3, 3)),
+    )
+    for (T, degrees, orders) in cases
+        n = length(degrees)
+        dims = map(p -> BSplineInterpolationDimension(T[0, 1], p), degrees)
+        u = zeros(T, map(p -> p + 1, degrees)); u[end] = 1
+        a = NDInterpolation(u, dims)
+        x = ntuple(_ -> T(0.5), n)
+        expected = prod(
+            BigFloat(factorial(big(p)) / factorial(big(p - r))) *
+                big(0.5)^(p - r) for (p, r) in zip(degrees, orders)
+        )
+        @test evaluate(a, orders, x) ≈ T(expected) rtol = 64eps(T)
+        @test allocations(a, orders, x) == 0
+    end
+end
+
+@testset "Halos larger than a tile use polynomial difference lines" begin
+    n = 6
+    dims = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), n)
+    u = zeros(ntuple(_ -> 4, n)); u[end] = 1
+    a = NDInterpolation(u, dims)
+    orders = ntuple(_ -> 3, n)
+    x = ntuple(_ -> 0.5, n)
+    @test evaluate(a, orders, x) == 6.0^n
+    @test allocations(a, orders, x) == 0
+end
+
+evaluate_value(itp, t) = itp(t)
+value_allocations(itp, t) = @allocated evaluate_value(itp, t)
+
+@testset "Value-only point entry on large interpolants" begin
+    for degrees in (
+            (7, 7, 7, 7, 7, 7), ntuple(_ -> 3, 9),
+            (15, 15, 15), (32, 63), ntuple(_ -> 3, 6),
+        )
+        n = length(degrees)
+        dims = map(p -> BSplineInterpolationDimension([0.0, 1.0], p), degrees)
+        u = zeros(map(p -> p + 1, degrees)); u[end] = 1
+        a = NDInterpolation(u, dims)
+        x = ntuple(_ -> 0.5, n)
+        orders = ntuple(_ -> 0, n)
+        expected = 0.5^sum(degrees)
+        @test evaluate_value(a, x) === expected
+        @test value_allocations(a, x) == 0
+        @test a(x; derivative_orders = orders) === expected
+        vector = NDInterpolation(cat(u, 2u; dims = n + 1), dims)
+        buffer = zeros(2)
+        @test vector(buffer, x) === buffer
+        @test buffer == [expected, 2expected]
+    end
+end
