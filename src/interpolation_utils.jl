@@ -51,19 +51,19 @@ function validate_size_u(
     return @assert expected_size == size(u)[1:N_in] "Expected the size of the first N_in dimensions of u to be $expected_size based on the BSplineInterpolation properties."
 end
 
-function validate_cache(nurbs_weights::NURBSWeights, interp_dims, u::AbstractArray)
-    N_in = length(interp_dims)
+validate_cache(::EmptyCache, ::Tuple, ::AbstractArray) = nothing
+
+function validate_cache(
+        nurbs_weights::NURBSWeights,
+        ::NTuple{N_in, BSplineInterpolationDimension},
+        u::AbstractArray
+    ) where {N_in}
     size_expected = size(u)[1:N_in]
     return @assert size(nurbs_weights.weights) == size_expected "The size of the weights array must match the length of the first N_in dimensions of u ($size_expected)."
 end
 
-validate_cache(cache::AbstractInterpolationCache, interp_dims, u::AbstractArray) = validate_cache(cache, first(interp_dims))
-validate_cache(::EmptyCache, ::AbstractInterpolationDimension) = nothing
-
-function validate_cache(
-        ::gType, ::ID
-    ) where {gType <: AbstractInterpolationCache, ID <: AbstractInterpolationDimension}
-    return @error("Interpolation dimension type $ID is not compatible with global cache type $gType.")
+function validate_cache(cache, interp_dims::Tuple, ::AbstractArray)
+    return @error("Interpolation dimension type $(eltype(interp_dims)) is not compatible with global cache type $(typeof(cache)).")
 end
 
 function get_ts(

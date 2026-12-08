@@ -196,3 +196,21 @@ end
         @test result isa Float64  # Promoted to Float64 due to u
     end
 end
+
+@testitem "Cache validation" begin
+    @testset "NURBSWeights on a non-spline dimension is reported" begin
+        itp_dim = LinearInterpolationDimension([0.0, 1.0])
+        cache = NURBSWeights([1.0, 3.0])
+        @test_logs (:error, r"not compatible") NDInterpolation([0.0, 4.0], itp_dim; cache)
+    end
+
+    @testset "No interpolation dimensions" begin
+        @test NDInterpolation([1.0, 2.0], ()).u == [1.0, 2.0]
+    end
+
+    @testset "NURBSWeights size mismatch" begin
+        itp_dim = BSplineInterpolationDimension([0.0, 1.0, 2.0], 1)
+        cache = NURBSWeights(ones(2))
+        @test_throws AssertionError NDInterpolation(zeros(3), itp_dim; cache)
+    end
+end
