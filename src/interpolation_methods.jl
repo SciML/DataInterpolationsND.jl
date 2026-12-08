@@ -1,3 +1,23 @@
+@inline function _linear_cell_volume(volume, widths)
+    for width in widths
+        volume *= width
+    end
+    return volume
+end
+
+@inline function _linear_weight_factors(t, derivative_orders, t_left, t_right)
+    return map(t, derivative_orders, t_left, t_right) do t_, d, t₁, t₂
+        iszero(d) ? (t₂ - t_, t_ - t₁) : (-one(t_), one(t_))
+    end
+end
+
+@inline function _linear_weight(c, I, factors)
+    for (right_point, (left, right)) in zip(I, factors)
+        c *= ifelse(right_point, right, left)
+    end
+    return c
+end
+
 function _interpolate!(
         out,
         A::NDInterpolation{N_in, N_out, ID},
@@ -13,21 +33,12 @@ function _interpolate!(
     tᵢ₊₁ = ntuple(i -> A.interp_dims[i].t[idx[i] + 1], N_in)
 
     # Size of the (hyper)rectangle `t` is in
-    t_vol = one(eltype(tᵢ))
-    for (t₁, t₂) in zip(tᵢ, tᵢ₊₁)
-        t_vol *= t₂ - t₁
-    end
+    t_vol = _linear_cell_volume(one(eltype(tᵢ)), map(-, tᵢ₊₁, tᵢ))
+    factors = _linear_weight_factors(t, derivative_orders, tᵢ, tᵢ₊₁)
 
     # Loop over the corners of the (hyper)rectangle `t` is in
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
-        c = eltype(out)(inv(t_vol))
-        for (t_, right_point, d, t₁, t₂) in zip(t, I, derivative_orders, tᵢ, tᵢ₊₁)
-            c *= if right_point
-                iszero(d) ? t_ - t₁ : one(t_)
-            else
-                iszero(d) ? t₂ - t_ : -one(t_)
-            end
-        end
+        c = _linear_weight(eltype(out)(inv(t_vol)), I, factors)
         J = (ntuple(i -> idx[i] + I[i], N_in)..., ..)
         if iszero(N_out)
             out += c * A.u[J...]

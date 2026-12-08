@@ -5,29 +5,13 @@ end
 
 _adjoint_weight_parts(::Type{T}, value) where {T} = (T(value), 0)
 
-@inline function _adjoint_numerator(t, right_point, derivative_order, t_left, t_right)
-    if right_point
-        return iszero(derivative_order) ? t - t_left : one(t)
-    end
-    return iszero(derivative_order) ? t_right - t : -one(t)
-end
-
-@inline function _adjoint_weight(inv_volume::Float64, t, I, derivative_orders, tᵢ, tᵢ₊₁)
-    c = inv_volume
-    for (t_, right_point, d, t₁, t₂) in zip(t, I, derivative_orders, tᵢ, tᵢ₊₁)
-        c *= _adjoint_numerator(t_, right_point, d, t₁, t₂)
-    end
-    return c
-end
-
-@inline function _adjoint_weight(
-        widths::Tuple{Tuple{T, Int}, Vararg{Tuple{T, Int}}}, t, I, derivative_orders, tᵢ, tᵢ₊₁
+@inline function _linear_weight(
+        widths::Tuple{Tuple{T, Int}, Vararg{Tuple{T, Int}}}, I, factors
 ) where {T}
     c = one(T)
     exponent = 0
-    for (t_, right_point, d, t₁, t₂, (width, width_exp)) in zip(
-        t, I, derivative_orders, tᵢ, tᵢ₊₁, widths)
-        numerator = _adjoint_numerator(t_, right_point, d, t₁, t₂)
+    for (right_point, (left, right), (width, width_exp)) in zip(I, factors, widths)
+        numerator = right_point ? right : left
         if T <: AbstractFloat
             # Combine exponents so no single derivative factor has to fit in the weight type.
             fraction, numerator_exp = _adjoint_weight_parts(T, numerator)
@@ -54,36 +38,33 @@ function _interpolate_adjoint!(
 
     tᵢ = ntuple(i -> A.interp_dims[i].t[idx[i]], N_in)
     tᵢ₊₁ = ntuple(i -> A.interp_dims[i].t[idx[i] + 1], N_in)
+    factors = _linear_weight_factors(t, derivative_orders, tᵢ, tᵢ₊₁)
+    widths = map(-, tᵢ₊₁, tᵢ)
 
     weight_type = promote_type(output_type(A, t), eltype(out))
-    if weight_type === Float64
-        # Leave room for multiplication by a corner factor before using the forward order.
-        min_scale = sqrt(floatmin(Float64))
+    if weight_type <: AbstractFloat
+        # Form the reciprocal in the knot arithmetic, just as in the forward pass.
+        inv_volume = weight_type(inv(_linear_cell_volume(one(eltype(tᵢ)), widths)))
+        # Leave headroom for the remaining corner factors before using that order.
+        min_scale = sqrt(floatmin(weight_type))
         max_scale = inv(min_scale)
-        volume = 1.0
-        ordinary_widths = true
-        for (t₁, t₂) in zip(tᵢ, tᵢ₊₁)
-            width = t₂ - t₁
-            volume *= width
-            ordinary_widths &= min_scale <= width <= max_scale
-        end
-        if ordinary_widths && min_scale <= volume <= max_scale
-            return _scatter_linear_adjoint!(
-                A, out, t, idx, derivative_orders, tᵢ, tᵢ₊₁, inv(volume))
+        if (min_scale <= inv_volume) & (inv_volume + sum(widths) <= max_scale)
+            # The first factor is shared by every corner with the same first coordinate.
+            first_factors = map(factor -> inv_volume * factor, first(factors))
+            weighted_factors = (first_factors, Base.tail(factors)...)
+            return _scatter_linear_adjoint!(A, out, idx, weighted_factors, one(weight_type))
         end
     end
 
-    widths = map(tᵢ, tᵢ₊₁) do t₁, t₂
-        _adjoint_weight_parts(weight_type, t₂ - t₁)
-    end
-    return _scatter_linear_adjoint!(A, out, t, idx, derivative_orders, tᵢ, tᵢ₊₁, widths)
+    scaled_widths = map(width -> _adjoint_weight_parts(weight_type, width), widths)
+    return _scatter_linear_adjoint!(A, out, idx, factors, scaled_widths)
 end
 
 @inline function _scatter_linear_adjoint!(
-        A::NDInterpolation{N_in, N_out}, out, t, idx, derivative_orders, tᵢ, tᵢ₊₁, weight_data
+        A::NDInterpolation{N_in, N_out}, out, idx, factors, weight_data
 ) where {N_in, N_out}
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
-        c = _adjoint_weight(weight_data, t, I, derivative_orders, tᵢ, tᵢ₊₁)
+        c = _linear_weight(weight_data, I, factors)
         J = ntuple(i -> idx[i] + I[i], N_in)
 
         if iszero(N_out)

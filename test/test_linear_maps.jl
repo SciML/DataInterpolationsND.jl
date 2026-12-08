@@ -95,6 +95,13 @@ end
     @test mul!(zeros(Int64, 2), map_grid', Int64[1]) == Int64[1 - t, t]
 end
 
+@testset "Grid adjoint with $(T) knots and Float64 data" for T in (Float16, Float32)
+    dim = LinearInterpolationDimension(T[0, 3]; t_eval = T[1.5])
+    map_grid = LinearMap(NDInterpolation([2.0, 4.0], dim), Val(:grid))
+    rhs = [1.0]
+    @test mul!(zeros(2), map_grid', rhs) == transpose(Matrix(map_grid)) * rhs
+end
+
 @testset "Grid adjoint with Float16 weights and integer knots" begin
     dims = ntuple(_ -> LinearInterpolationDimension([0, 256]; t_eval = Float16[128]), 2)
     u = ones(Float16, 2, 2)
