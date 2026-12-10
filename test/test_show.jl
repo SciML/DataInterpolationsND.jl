@@ -4,7 +4,7 @@ using Test
 
 # A module that only imports the package: `repr`s must resolve there.
 module ImportOnlyNURBSWeights
-import DataInterpolationsND
+    import DataInterpolationsND
 end
 
 # Stand-in for adapted/GPU storage (e.g. under `CUDA.allowscalar(false)`):

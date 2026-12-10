@@ -13,7 +13,6 @@ end
 
 # Whether grid endpoints may be read from the host. The default is false:
 # only storage whose reads are known to be plain host reads qualifies.
-_host_readable(::AbstractArray) = false
 _host_readable(::AbstractRange) = true
 _host_readable(::Array) = true
 # A view is only as readable as its indices: reading an endpoint of a
@@ -23,14 +22,30 @@ _host_readable(::Array) = true
 _host_readable(t::SubArray) = _host_readable(parent(t)) && all(_index_readable, parentindices(t))
 _index_readable(::Any) = true
 _index_readable(idx::AbstractArray) = _host_readable(idx)
-_host_readable(t::Base.ReshapedArray) = _host_readable(parent(t))
+# Any other wrapper (e.g. a reshaped array) is only as readable as its
+# parent; storage whose parent is itself (plain custom wrappers) is not.
+_host_readable(t::AbstractArray) = (p = parent(t); p === t ? false : _host_readable(p))
 
 # `summary` on a view prints its (potentially huge) index list and ignores
 # the caller's `:limit`, so build the same short form from the size and the
 # type instead — for a plain array this is exactly what `summary` prints
 # (e.g. `4-element Vector{Float64}`), and for a view it stays bounded.
-_compact_summary(x::AbstractArray) = string(Base.dims2string(size(x)), " ", typeof(x))
+# (`Base.dims2string` produces this size form but is not a public name,
+# so it is built here instead.)
+_compact_summary(x::AbstractArray) = string(_size_string(size(x)), " ", typeof(x))
 _compact_summary(x) = summary(x)
+
+# Short size form matching `summary`: "4-element" for a vector, "5×5"
+# for a matrix, "0-dimensional" for a 0-d array.
+function _size_string(sz::Tuple)
+    if isempty(sz)
+        return "0-dimensional"
+    elseif length(sz) == 1
+        return string(only(sz), "-element")
+    else
+        return join(sz, "×")
+    end
+end
 
 function Base.show(io::IO, dim::LinearInterpolationDimension)
     return print(io, _dim_summary(dim), ", extrapolation: ", dim.extrapolation)
