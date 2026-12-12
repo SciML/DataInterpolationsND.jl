@@ -9,24 +9,47 @@ using Test
 const ET = ExtrapolationType
 
 # The array type of the backend to test with. `GPU_BACKEND` selects "CUDA", "AMDGPU" or
-# "JLArrays" (a CPU stand-in that runs the same device code paths). By default the first
-# installed and functional GPU backend is used. Backends must be in the test environment;
-# CUDA and JLArrays are, AMDGPU can be added to run on AMD GPUs.
-function load_array_type(package, array_type, functional)
-    requested = get(ENV, "GPU_BACKEND", "")
-    (isempty(requested) ? package != "JLArrays" : package == requested) || return nothing
-    Base.find_package(package) === nothing && return nothing
-    mod = Base.require(Main, Symbol(package))
-    isnothing(functional) || Base.invokelatest(getproperty(mod, functional)) || return nothing
-    return getproperty(mod, array_type)
+# "JLArrays" (a CPU stand-in that runs the same device code paths); an explicitly
+# requested backend that is unknown, not installed or not functional is an error. By
+# default the first installed and functional GPU backend is used, and the tests are
+# skipped if there is none. Backends must be in the test environment; CUDA and JLArrays
+# are, AMDGPU can be added to run on AMD GPUs.
+const BACKENDS = (
+    (package = "CUDA", array_type = :CuArray, functional = :functional),
+    (package = "AMDGPU", array_type = :ROCArray, functional = :functional),
+    (package = "JLArrays", array_type = :JLArray, functional = nothing),
+)
+
+function load_array_type(backend; required)
+    if Base.find_package(backend.package) === nothing
+        required && error("GPU_BACKEND=$(backend.package) is not installed in the GPU test environment")
+        return nothing
+    end
+    mod = Base.require(Main, Symbol(backend.package))
+    if !(isnothing(backend.functional) || Base.invokelatest(getproperty(mod, backend.functional)))
+        required && error("GPU_BACKEND=$(backend.package) is not functional")
+        return nothing
+    end
+    return getproperty(mod, backend.array_type)
 end
 
-const AT = something(
-    load_array_type("CUDA", :CuArray, :functional),
-    load_array_type("AMDGPU", :ROCArray, :functional),
-    load_array_type("JLArrays", :JLArray, nothing),
-    Some(nothing),
-)
+function select_array_type(requested)
+    if !isempty(requested)
+        index = findfirst(backend -> backend.package == requested, BACKENDS)
+        isnothing(index) && error(
+            "Unknown GPU_BACKEND=$requested, expected one of $(join(map(b -> b.package, BACKENDS), ", "))"
+        )
+        return load_array_type(BACKENDS[index]; required = true)
+    end
+    for backend in BACKENDS
+        backend.package == "JLArrays" && continue
+        array_type = load_array_type(backend; required = false)
+        isnothing(array_type) || return array_type
+    end
+    return nothing
+end
+
+const AT = select_array_type(get(ENV, "GPU_BACKEND", ""))
 
 evaluate(itp, derivative_orders, t...) = itp(t...; derivative_orders)
 
