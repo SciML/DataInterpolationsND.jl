@@ -1,6 +1,4 @@
 module DataInterpolationsND
-using KernelAbstractions: KernelAbstractions, @Const, @index, @kernel, get_backend,
-    synchronize
 import Adapt: adapt_structure
 using EllipsisNotation: EllipsisNotation, (..)
 using RecipesBase: RecipesBase, @recipe, @series
@@ -31,9 +29,10 @@ struct NDInterpolation{
         ID <: AbstractInterpolationDimension,
         gType <: AbstractInterpolationCache,
         uType <: AbstractArray,
+        dimsType <: NTuple{N_in, ID},
     }
     u::uType
-    interp_dims::NTuple{N_in, ID}
+    interp_dims::dimsType
     cache::gType
     function NDInterpolation(u, interp_dims, cache)
         if interp_dims isa AbstractInterpolationDimension
@@ -44,7 +43,9 @@ struct NDInterpolation{
         @assert N_out ≥ 0 "The number of dimensions of u must be at least the number of interpolation dimensions."
         validate_size_u(interp_dims, u)
         validate_cache(cache, interp_dims, u)
-        return new{N_in, N_out, eltype(interp_dims), typeof(cache), typeof(u)}(
+        return new{
+            N_in, N_out, eltype(interp_dims), typeof(cache), typeof(u), typeof(interp_dims),
+        }(
             u, interp_dims, cache
         )
     end
@@ -62,6 +63,12 @@ function adapt_structure(to, interp::NDInterpolation)
         adapt_structure(to, interp.cache),
     )
 end
+
+# The extension supplies backend selection for arrays when KA is loaded.
+# CPU work always uses the same loop implementations.
+struct CPUBackend end
+execution_backend(_) = CPUBackend()
+execution_backend(::Union{Array, AbstractRange}) = CPUBackend()
 
 include("extrapolation.jl")
 include("interpolation_dimensions.jl")

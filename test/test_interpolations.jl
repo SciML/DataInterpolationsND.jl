@@ -82,6 +82,27 @@ end
     test_analytic(itp, f)
 end
 
+@testset "2D in-place grid allocations" begin
+    affine(x, y) = 1.0 + 2.0x - 3.0y
+    t = [0.0, 1.0]
+    u = [affine(x, y) for x in t, y in t]
+    allocation_budget = max(16_384, 2_048 * Threads.nthreads())
+    for n in (256, 512)
+        xs = range(0.125, 0.875; length = n)
+        ys = range(0.25, 0.75; length = n)
+        dims = (
+            LinearInterpolationDimension(t; t_eval = xs),
+            LinearInterpolationDimension(t; t_eval = ys),
+        )
+        itp = NDInterpolation(u, dims)
+        out = Matrix{Float64}(undef, n, n)
+
+        eval_grid!(out, itp)
+        @test out ≈ [affine(x, y) for x in xs, y in ys]
+        @test (@allocated eval_grid!(out, itp)) ≤ allocation_budget
+    end
+end
+
 @testset "BSpline Interpolation" begin
     test_globally_constant(
         BSplineInterpolationDimension, args1 = (2,), args2 = (3,),
@@ -147,4 +168,24 @@ end
     points_on_circle = eachrow(out)
     @test allunique(points_on_circle[2:end])
     @test all(point -> point[1]^2 + point[2]^2 ≈ 1, points_on_circle)
+end
+
+# Scalar BSpline evaluation must not allocate: this is what makes it usable inside GPU kernels
+evaluate(itp, derivative_orders, t) = itp(t; derivative_orders)
+allocations(itp, derivative_orders, t) = @allocated evaluate(itp, derivative_orders, t)
+
+@testset "BSpline evaluation does not allocate" begin
+    Random.seed!(3)
+    t = [0.0, 0.1, 0.35, 0.5, 0.8, 1.0]
+    # Uniform and mixed degree
+    for degrees in ((3, 3), (1, 2, 3))
+        N_in = length(degrees)
+        dims = map(degree -> BSplineInterpolationDimension(t, degree), degrees)
+        itp = NDInterpolation(rand(map(DataInterpolationsND.get_n_basis_functions, dims)...), dims)
+        x = ntuple(_ -> 0.42, N_in)
+        for derivative_orders in (ntuple(_ -> 0, N_in), ntuple(i -> i - 1, N_in))
+            evaluate(itp, derivative_orders, x)
+            @test allocations(itp, derivative_orders, x) == 0
+        end
+    end
 end
