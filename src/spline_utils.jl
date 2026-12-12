@@ -39,14 +39,14 @@ function cox_de_boor(
         if deriv
             T(
                 d * (
-                    safe_div(basis_function_values[k], tᵢ₊ₚ - tᵢ) -
-                        safe_div(basis_function_values[k + 1], tᵢ₊ₚ₊₁ - tᵢ₊₁)
+                    safe_div(basis_function_values[k], coordinate_difference(T, tᵢ₊ₚ, tᵢ)) -
+                        safe_div(basis_function_values[k + 1], coordinate_difference(T, tᵢ₊ₚ₊₁, tᵢ₊₁))
                 )
             )
         else
             T(
-                basis_function_values[k] * safe_div(coordinate_difference(T, t, tᵢ), tᵢ₊ₚ - tᵢ) +
-                    basis_function_values[k + 1] * safe_div(coordinate_difference(T, tᵢ₊ₚ₊₁, t), tᵢ₊ₚ₊₁ - tᵢ₊₁)
+                basis_function_values[k] * safe_div(coordinate_difference(T, t, tᵢ), coordinate_difference(T, tᵢ₊ₚ, tᵢ)) +
+                    basis_function_values[k + 1] * safe_div(coordinate_difference(T, tᵢ₊ₚ₊₁, t), coordinate_difference(T, tᵢ₊ₚ₊₁, tᵢ₊₁))
             )
         end
     end

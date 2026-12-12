@@ -297,6 +297,51 @@ end
     end
 end
 
+@testset "Period of mixed grid and query types" begin
+    fold = DataInterpolationsND.fold_extrapolation
+    # Float32 grid with Float64 queries: the period is the exact span of the Float32 grid
+    # points, so the fold is exact up to the rounding of the result
+    t = Float32[0.1, 0.3]
+    for mode in (ET.Periodic, ET.Reflective), x in (-1.0e6, 1.0e7 + 0.3)
+        folded, keep_sign = fold(LinearInterpolationDimension(t; extrapolation = mode), x)
+        reference, sign = reference_fold(x, t..., mode)
+        @test isapprox(folded, reference; atol = 4 * eps(x)) && keep_sign == (sign == 1)
+    end
+    # Rational grids whose span or twice the span overflows the rational type
+    for (t, mode) in ((Rational{Int}[0, 2^62], ET.Reflective), ([1 // 3, 1 // 1, 2^62 // 1], ET.Periodic))
+        dim = LinearInterpolationDimension(t; extrapolation = mode)
+        period = Float64(big(t[end]) - big(t[1]))
+        for x in (-1.0, -1.5e18, 7.0e18)
+            folded, _ = fold(dim, x)
+            reference, _ = reference_fold(x, t[1], t[end], mode)
+            # Within the float spacing of the period, modulo the period for queries that
+            # fold onto the grid ends
+            error = abs(folded - reference)
+            @test min(error, abs(error - period)) <= 4 * eps(period)
+        end
+    end
+    @test fold(LinearInterpolationDimension([1 // 10, 3 // 10]; extrapolation = ET.Periodic), -0.1) == (0.1, true)
+end
+
+@testset "Integer values and integer coordinates" begin
+    # Integer arithmetic wraps around as before
+    interp = NDInterpolation([0, 1], LinearInterpolationDimension([0, 1]; t_eval = [typemin(Int)]))
+    @test all(==([typemin(Int)]), all_interfaces(interp, [typemin(Int)]))
+end
+
+@testset "Knot differences of B-splines with integer knots" begin
+    # `t[i + p] - t[i]` spans several intervals of a valid Int8 grid and exceeds `typemax(Int8)`
+    t = Int8[-100, 0, 100]
+    for degree in (2, 3), x in Int8[-128, -50, 30, 127]
+        u = Float64.(1:(length(t) + degree - 1))
+        spline(t) = NDInterpolation(u, BSplineInterpolationDimension(t, degree; t_eval = [x], max_derivative_order_eval = 1))
+        for orders in ((0,), (1,))
+            expected = spline(Float64.(t))(Float64(x); derivative_orders = orders)
+            @test all(v -> v ≈ [expected], all_interfaces(spline(t), [x]; derivative_orders = orders))
+        end
+    end
+end
+
 @testset "ForwardDiff through extrapolation" begin
     t = [0.0, 0.2, 0.5, 0.7, 0.9, 1.1]
     u = [1.5, -5.3, 0.5, 3.3, 3.6, 1.0]

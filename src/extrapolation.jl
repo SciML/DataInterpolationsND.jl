@@ -108,15 +108,15 @@ function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
         return convert(T, t), true
     end
     # The folded point lies in the grid, so it fits in `T`. Fixed width integers are folded
-    # in their common type. Other grid values are used as they are, so that for example the
-    # period of a rational grid is rounded once for a floating point query; the period of
-    # an integer grid is computed exactly and converted to the type of the query once.
+    # in their common type. Otherwise the period is computed once, as exactly as possible,
+    # in the type `S` of the query (see `fold_period`), and the grid values are used as
+    # they are.
     S = promote_type(typeof(value), coordinate_type(eltype(dim.t)))
     periodic = mode == ExtrapolationType.Periodic
     folded, keep_sign = if S <: FixedSigned
         fold_value(convert(S, value), convert(S, t0), convert(S, t1), periodic)
     else
-        fold_value(value, t0, t1, periodic, coordinate_difference(S, t1, t0))
+        fold_value(value, t0, t1, periodic, fold_period(S, t0, t1))
     end
     # The folded point is assembled as `(t - value) + folded` so that dual numbers keep
     # their partials (with flipped sign on mirrored copies).
@@ -188,10 +188,31 @@ coordinate_difference(F, a, b) = a - b
 function coordinate_difference(F, a::Integer, b::Integer)
     return integer_difference(F, promote(to_coordinate(a), to_coordinate(b))...)
 end
-function integer_difference(F, a::T, b::T) where {T <: FixedSigned}
+function integer_difference(::Type{F}, a::T, b::T) where {F, T <: FixedSigned}
+    # Integer results wrap around as integer arithmetic does
+    F <: Integer && return (a - b) % F
     return a >= b ? F(unsigned(a) - unsigned(b)) : -F(unsigned(b) - unsigned(a))
 end
 integer_difference(F, a, b) = a - b
+
+# Period `t1 - t0` of a grid for folding a query of the type `S` that is not a fixed width
+# integer, computed once and as exactly as possible in `S`: floating point grid values are
+# converted to `S` first (exact for widening conversions), integer grid spans are computed
+# exactly, and rational grid spans are computed exactly when that does not overflow.
+fold_period(::Type{S}, t0::AbstractFloat, t1::AbstractFloat) where {S} = convert(S, t1) - convert(S, t0)
+fold_period(::Type{S}, t0::Integer, t1::Integer) where {S} = coordinate_difference(S, t1, t0)
+function fold_period(::Type{S}, t0::Rational{T}, t1::Rational{T}) where {S, T <: FixedSigned}
+    # `t1 - t0` as in Base, but with an overflow flag instead of a checked error
+    g = gcd(t0.den, t1.den)
+    d0, d1 = div(t0.den, g), div(t1.den, g)
+    a, overflow_a = Base.Checked.mul_with_overflow(t1.num, d0)
+    b, overflow_b = Base.Checked.mul_with_overflow(t0.num, d1)
+    num, overflow_num = Base.Checked.sub_with_overflow(a, b)
+    den, overflow_den = Base.Checked.mul_with_overflow(t1.den, d0)
+    overflow = overflow_a | overflow_b | overflow_num | overflow_den
+    return overflow ? convert(S, t1) - convert(S, t0) : convert(S, num // den)
+end
+fold_period(::Type{S}, t0, t1) where {S} = convert(S, t1 - t0)
 
 # Unsigned queries are converted to a signed type for the same reason. `UInt128` queries
 # above `typemax(Int128)` throw an `InexactError`.
