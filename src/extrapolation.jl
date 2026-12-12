@@ -84,28 +84,30 @@ end
     fold_extrapolation(dim, t) -> (t_folded, keep_sign)
 
 Map `t` onto the grid of `dim` for `Periodic` and `Reflective` extrapolation; other modes
-return `t` unchanged (promoted with the grid element type). `keep_sign` is `false` on
-mirrored copies of a reflective dimension, where odd derivatives change sign.
+and points in the grid return `t` unchanged (promoted with a floating point grid element
+type). `keep_sign` is `false` on mirrored copies of a reflective dimension, where odd
+derivatives change sign.
 """
 function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
-    # Work in floating point so that unsigned grids do not wrap around when subtracting
-    t0 = float(first(dim.t))
-    t1 = float(last(dim.t))
+    t0 = first(dim.t)
+    t1 = last(dim.t)
     mode = dim.extrapolation
     value = search_value(t)
     if !(mode == ExtrapolationType.Periodic || mode == ExtrapolationType.Reflective) ||
             isone(length(dim.t)) || (t0 <= value <= t1)
-        return t + zero(t0), true
+        return promote_query(t, t0), true
     end
-    # A single `mod` of the offset from the grid start is exact, so far out queries keep
-    # their phase. The folded point is assembled as `(t - value) + folded_value` so that
-    # dual numbers keep their partials (with flipped sign on mirrored copies).
+    # Unsigned integers are widened to a signed type so that subtractions cannot wrap around
+    t0 = signed_wide(t0)
+    t1 = signed_wide(t1)
+    value = signed_wide(value)
+    # The folded point is assembled as `(t - value) + folded_value` so that dual numbers
+    # keep their partials (with flipped sign on mirrored copies).
     period = t1 - t0
-    offset = value - t0
     if mode == ExtrapolationType.Periodic
-        return (t - value) + (t0 + mod(offset, period)), true
+        return (t - value) + (t0 + mod_offset(value, t0, period)), true
     end
-    r = mod(offset, 2 * period)
+    r = mod_offset(value, t0, 2 * period)
     return if r <= period
         (t - value) + (t0 + r), true
     else
@@ -113,12 +115,25 @@ function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
     end
 end
 
+# `mod(value - t0, period)`. Both operands are reduced modulo the period first, which is
+# exact, so that the subtraction cannot round away the grid origin `t0` for queries far
+# away from the grid.
+mod_offset(value, t0, period) = mod(mod(value, period) - mod(t0, period), period)
+
+# Queries in the grid keep their exact value, only floating point grids promote them
+promote_query(t, t0::AbstractFloat) = t + zero(t0)
+promote_query(t, t0) = t
+
+signed_wide(x::Unsigned) = signed(widen(x))
+signed_wide(x) = x
+
 function fold_extrapolation(
         interp_dims::NTuple{N_in, AbstractInterpolationDimension},
         t::Tuple{Vararg{Number, N_in}}
     ) where {N_in}
-    folded = ntuple(i -> fold_extrapolation(interp_dims[i], t[i]), N_in)
-    return ntuple(i -> folded[i][1], N_in), ntuple(i -> folded[i][2], N_in)
+    # `map` rather than indexing with a loop variable, as the dimensions can differ in type
+    folded = map(fold_extrapolation, interp_dims, t)
+    return map(first, folded), map(last, folded)
 end
 
 # Whether the folded derivative changes sign: odd derivative orders along mirrored axes flip it.
@@ -140,13 +155,15 @@ function check_extrapolation(
         interp_dims::NTuple{N_in, AbstractInterpolationDimension},
         t::Tuple{Vararg{Number, N_in}}
     ) where {N_in}
-    for i in 1:N_in
-        dim = interp_dims[i]
-        dim.extrapolation == ExtrapolationType.None || continue
-        value = search_value(t[i])
-        value < first(dim.t) && throw(ExtrapolationError(i, true))
-        value > last(dim.t) && throw(ExtrapolationError(i, false))
-    end
+    map(check_extrapolation, interp_dims, t, ntuple(identity, Val(N_in)))
+    return nothing
+end
+
+function check_extrapolation(dim::AbstractInterpolationDimension, t::Number, i::Int)
+    dim.extrapolation == ExtrapolationType.None || return nothing
+    value = search_value(t)
+    value < first(dim.t) && throw(ExtrapolationError(i, true))
+    value > last(dim.t) && throw(ExtrapolationError(i, false))
     return nothing
 end
 
@@ -155,11 +172,13 @@ end
 function check_extrapolation_eval(
         interp_dims::NTuple{N_in, AbstractInterpolationDimension}
     ) where {N_in}
-    for i in 1:N_in
-        dim = interp_dims[i]
-        (dim.extrapolation == ExtrapolationType.None && !isempty(dim.t_eval)) || continue
-        minimum(dim.t_eval) < minimum(dim.t) && throw(ExtrapolationError(i, true))
-        maximum(dim.t_eval) > maximum(dim.t) && throw(ExtrapolationError(i, false))
-    end
+    map(check_extrapolation_eval, interp_dims, ntuple(identity, Val(N_in)))
+    return nothing
+end
+
+function check_extrapolation_eval(dim::AbstractInterpolationDimension, i::Int)
+    (dim.extrapolation == ExtrapolationType.None && !isempty(dim.t_eval)) || return nothing
+    minimum(dim.t_eval) < minimum(dim.t) && throw(ExtrapolationError(i, true))
+    maximum(dim.t_eval) > maximum(dim.t) && throw(ExtrapolationError(i, false))
     return nothing
 end

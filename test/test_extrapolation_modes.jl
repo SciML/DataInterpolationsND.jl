@@ -118,6 +118,60 @@ end
     @test interp(-1) == 10.0
 end
 
+# Values of the interpolation through the scalar, grid and unstructured interfaces
+function all_interfaces(interp, ts; derivative_orders = (0,))
+    return (
+        [interp(x; derivative_orders) for x in ts],
+        eval_grid(interp; derivative_orders), eval_unstructured(interp; derivative_orders),
+    )
+end
+
+@testset "Integer grids keep exact coordinates" begin
+    # Adjacent integers above 2^53 are not distinct in Float64
+    t = UInt[2^53, 2^53 + 1]
+    interp = NDInterpolation([10.0, 20.0], ConstantInterpolationDimension(t; t_eval = [t[2]]))
+    @test all(==([20.0]), all_interfaces(interp, [t[2]]))
+    # Negative and far out queries fold without unsigned wrap around
+    ts = [-1, 7, 2^53 + 1]
+    for (mode, expected) in ((ET.Periodic, [1.0, 1.0, 3.0]), (ET.Reflective, [3.0, 3.0, 1.0]))
+        dim = LinearInterpolationDimension(UInt[2, 6]; extrapolation = mode, t_eval = ts)
+        @test all(==(expected), all_interfaces(NDInterpolation([0.0, 4.0], dim), ts))
+    end
+end
+
+# Folded point and derivative sign from 512 bit arithmetic on the exact inputs
+function reference_fold(x, t0, t1, mode)
+    return setprecision(BigFloat, 512) do
+        x, t0, t1 = big(x), big(t0), big(t1)
+        period = t1 - t0
+        mode == ET.Periodic && return t0 + mod(x - t0, period), 1
+        r = mod(x - t0, 2period)
+        return r <= period ? (t0 + r, 1) : (t1 - (r - period), -1)
+    end
+end
+
+@testset "Phase with a nonzero grid origin ($T)" for T in (Float64, Float32)
+    queries = T == Float64 ? [1.0e15, -1.0e15, 3.0e13 + 0.375, 7.3e9] :
+        Float32[1.0f7, -3.0f7, 123456.75f0, 1.0f5 + 0.5f0]
+    for t in (T[0.0625, 0.5625], T[-2.75, 1.25], T[3.0, 3.5]), mode in (ET.Periodic, ET.Reflective)
+        period = t[2] - t[1]
+        interp = NDInterpolation(T[0, 1], LinearInterpolationDimension(t; extrapolation = mode, t_eval = queries))
+        folded = [reference_fold(x, t..., mode) for x in queries]
+        values = [T((x - t[1]) / period) for (x, _) in folded]
+        slopes = [T(sign / period) for (_, sign) in folded]
+        tol = 8 * eps(T) * max(1, maximum(abs, t)) / period
+        @test all(v -> isapprox(v, values; atol = tol), all_interfaces(interp, queries))
+        @test all(d -> isapprox(d, slopes), all_interfaces(interp, queries; derivative_orders = (1,)))
+        @test [ForwardDiff.derivative(interp, x) for x in queries] ≈ slopes
+    end
+    # The reviewed case: the origin must not be rounded away before folding
+    t = T[0.0625, 0.5625]
+    for (mode, expected) in ((ET.Periodic, 0.875), (ET.Reflective, 0.125))
+        interp = NDInterpolation(T[0, 1], LinearInterpolationDimension(t; extrapolation = mode, t_eval = [T(1.0e15)]))
+        @test all(==(T[expected]), all_interfaces(interp, [T(1.0e15)]))
+    end
+end
+
 @testset "ForwardDiff through extrapolation" begin
     t = [0.0, 0.2, 0.5, 0.7, 0.9, 1.1]
     u = [1.5, -5.3, 0.5, 3.3, 3.6, 1.0]
@@ -187,6 +241,26 @@ end
     @test interp(1.0e16, x[2]) ≈ interp(mod(1.0e16, 1.1), x[2])
 end
 
+@testset "Folded splines with precomputed basis functions" begin
+    t = [0.0, 0.5, 1.1]
+    xs = [-0.35, 0.3, 2.45]
+    ys = [1.7, -0.25, 0.2]
+    u = [sin(i) + cos(j) + 0.1i * j for i in 1:5, j in 1:4]
+    dims = (
+        BSplineInterpolationDimension(t, 3; extrapolation = ET.Periodic, t_eval = xs, max_derivative_order_eval = 2),
+        BSplineInterpolationDimension(t, 2; extrapolation = ET.Reflective, t_eval = ys, max_derivative_order_eval = 2),
+    )
+    interp = NDInterpolation(u, dims)
+    vector = NDInterpolation(cat(u, 2u; dims = 3), dims)
+    for orders in ((0, 0), (1, 0), (0, 1), (1, 2))
+        @test eval_grid(interp; derivative_orders = orders) ≈
+            [interp(x, y; derivative_orders = orders) for x in xs, y in ys]
+        expected = [interp(xs[i], ys[i]; derivative_orders = orders) for i in 1:3]
+        @test eval_unstructured(interp; derivative_orders = orders) ≈ expected
+        @test eval_unstructured(vector; derivative_orders = orders) ≈ [expected 2expected]
+    end
+end
+
 @testset "Allocation free" begin
     t = [0.0, 0.3, 0.7, 1.0]
     alloc(interp, x, orders) = @allocated interp(x; derivative_orders = orders)
@@ -200,5 +274,17 @@ end
             alloc(interp, x, orders)
             @test alloc(interp, x, orders) == 0
         end
+    end
+    # Dimensions of different types (spline degrees)
+    interp = NDInterpolation(
+        [sin(i) + cos(j) for i in 1:5, j in 1:4],
+        (
+            BSplineInterpolationDimension(t, 2; extrapolation = ET.Periodic),
+            BSplineInterpolationDimension(t, 1; extrapolation = ET.Reflective),
+        )
+    )
+    for orders in ((0, 0), (1, 1))
+        alloc(interp, (-1.3, 5.2), orders)
+        @test alloc(interp, (-1.3, 5.2), orders) == 0
     end
 end
