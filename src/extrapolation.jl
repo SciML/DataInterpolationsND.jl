@@ -83,6 +83,7 @@ end
 
 const SmallUnsigned = Union{UInt8, UInt16, UInt32, UInt64}
 const FixedSigned = Union{Int8, Int16, Int32, Int64, Int128}
+const FixedInteger = Union{FixedSigned, SmallUnsigned, UInt128}
 
 """
     fold_extrapolation(dim, t) -> (t_folded, keep_sign)
@@ -181,16 +182,18 @@ to_coordinate(x) = convert(coordinate_type(typeof(x)), x)
 
 # `a - b` of two coordinates, used where a query is subtracted from a grid point or the
 # other way around. Fixed width signed integers can overflow there, so their difference is
-# computed exactly as a magnitude in the unsigned type of the same width, with the sign
-# from comparing them, and converted to the type `F` once. Other numbers are subtracted as
-# usual.
+# computed in the result type `F`: for fixed width integer types `F` it is exact when it
+# fits in `F` and wraps around in `F` otherwise, as integer arithmetic does; for other
+# integer types (e.g. `BigInt`) it is exact; and otherwise it is computed exactly as a
+# magnitude in the unsigned type of the same width, with the sign from comparing the
+# coordinates, and converted to `F` once. Other numbers are subtracted as usual.
 coordinate_difference(F, a, b) = a - b
 function coordinate_difference(F, a::Integer, b::Integer)
     return integer_difference(F, promote(to_coordinate(a), to_coordinate(b))...)
 end
 function integer_difference(::Type{F}, a::T, b::T) where {F, T <: FixedSigned}
-    # Integer results wrap around as integer arithmetic does
-    F <: Integer && return (a - b) % F
+    F <: FixedInteger && return (a % F) - (b % F)
+    F <: Integer && return F(a) - F(b)
     return a >= b ? F(unsigned(a) - unsigned(b)) : -F(unsigned(b) - unsigned(a))
 end
 integer_difference(F, a, b) = a - b

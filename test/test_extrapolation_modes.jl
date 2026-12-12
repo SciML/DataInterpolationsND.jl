@@ -324,9 +324,33 @@ end
 end
 
 @testset "Integer values and integer coordinates" begin
-    # Integer arithmetic wraps around as before
+    # Integer arithmetic of the same width wraps around as before
     interp = NDInterpolation([0, 1], LinearInterpolationDimension([0, 1]; t_eval = [typemin(Int)]))
     @test all(==([typemin(Int)]), all_interfaces(interp, [typemin(Int)]))
+    # Narrow coordinates with wider integer values are exact
+    for (t, x, expected) in ((Int8[0, 1], Int8(-128), -127), (Int32[0, 1], typemin(Int32), -2147483647))
+        interp = NDInterpolation([1, 2], LinearInterpolationDimension(t; t_eval = [x]))
+        @test all(==([expected]), all_interfaces(interp, [x]))
+    end
+    # Differences of fixed width coordinates in an integer type: exact if they fit, wrapped
+    # around in that type otherwise, and exact for BigInt
+    difference = DataInterpolationsND.coordinate_difference
+    for F in (Int8, UInt8, Int16, Int64, BigInt)
+        expected(a, b) = F == BigInt ? big(a) - big(b) : (big(a) - big(b)) % F
+        @test all(
+            difference(F, a, b) == expected(a, b) && difference(F, a, b) isa F
+                for a in typemin(Int8):typemax(Int8) for b in typemin(Int8):typemax(Int8)
+        )
+    end
+    @test difference(BigInt, typemax(Int), typemin(Int)) == big(2)^64 - 1
+    @test difference(Int128, typemin(Int), typemax(Int)) == -(Int128(2)^64 - 1)
+    # BigInt queries on an Int8 grid whose span does not fit in Int8
+    fold = DataInterpolationsND.fold_extrapolation
+    fold_value = DataInterpolationsND.fold_value
+    for mode in (ET.Periodic, ET.Reflective), x in big.((-1000, -301, 150, 300, 10^30))
+        dim = LinearInterpolationDimension(Int8[-100, 0, 100]; extrapolation = mode)
+        @test fold(dim, x) == fold_value(x, big(-100), big(100), mode == ET.Periodic)
+    end
 end
 
 @testset "Knot differences of B-splines with integer knots" begin
