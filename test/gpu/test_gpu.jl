@@ -260,6 +260,17 @@ else
                 end
                 @test Array(evaluate.(Ref(adapt(AT, itp_cpu)), Ref((0,)), AT(xs))) == [itp_cpu(x) for x in xs]
             end
+            # Integer knots in the basis function recursion, including queries far outside
+            t = [0, 3, 7, 10]
+            xs = [typemin(Int64), -13, 0, 5, 52, typemax(Int64)]
+            spline(array) = NDInterpolation(
+                array(Float64.(1:5)),
+                BSplineInterpolationDimension(array(t), 2; extrapolation = mode, t_eval = array(xs), max_derivative_order_eval = 1)
+            )
+            for orders in ((0,), (1,))
+                @test matches_cpu(eval_grid(spline(AT); derivative_orders = orders), eval_grid(spline(identity); derivative_orders = orders))
+            end
+            @test matches_cpu(evaluate.(Ref(adapt(AT, spline(identity))), Ref((0,)), AT(xs)), [spline(identity)(x) for x in xs])
         end
 
         @testset "None checks multi-point queries on the host" begin

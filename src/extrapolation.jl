@@ -107,11 +107,17 @@ function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
     if isone(length(dim.t)) || (t0 <= value <= t1)
         return convert(T, t), true
     end
-    # Fold in the coordinate type. The folded point lies in the grid, so it fits in `T`.
+    # The folded point lies in the grid, so it fits in `T`. Fixed width integers are folded
+    # in their common type. Other grid values are used as they are, so that for example the
+    # period of a rational grid is rounded once for a floating point query; the period of
+    # an integer grid is computed exactly and converted to the type of the query once.
     S = promote_type(typeof(value), coordinate_type(eltype(dim.t)))
-    folded, keep_sign = fold_value(
-        convert(S, value), convert(S, t0), convert(S, t1), mode == ExtrapolationType.Periodic
-    )
+    periodic = mode == ExtrapolationType.Periodic
+    folded, keep_sign = if S <: FixedSigned
+        fold_value(convert(S, value), convert(S, t0), convert(S, t1), periodic)
+    else
+        fold_value(value, t0, t1, periodic, coordinate_difference(S, t1, t0))
+    end
     # The folded point is assembled as `(t - value) + folded` so that dual numbers keep
     # their partials (with flipped sign on mirrored copies).
     return convert(T, keep_sign ? (t - value) + folded : (value - t) + folded), keep_sign
@@ -119,8 +125,7 @@ end
 
 # Fold `value` outside `[t0, t1]` onto the grid: `r = mod(value - t0, P)` with the period
 # `P = t1 - t0` (`Periodic`) or `P = 2(t1 - t0)` (`Reflective`, mirrored if `r > t1 - t0`).
-function fold_value(value, t0, t1, periodic::Bool)
-    period = t1 - t0
+function fold_value(value, t0, t1, periodic::Bool, period = t1 - t0)
     periodic && return t0 + mod_offset(value, t0, period), true
     r = mod_offset(value, t0, 2 * period)
     return r <= period ? (t0 + r, true) : (t1 - (r - period), false)
@@ -173,6 +178,20 @@ coordinate_type(::Type{UInt128}) = Int128
 coordinate_type(::Type{Bool}) = Int
 coordinate_type(::Type{T}) where {T} = T
 to_coordinate(x) = convert(coordinate_type(typeof(x)), x)
+
+# `a - b` of two coordinates, used where a query is subtracted from a grid point or the
+# other way around. Fixed width signed integers can overflow there, so their difference is
+# computed exactly as a magnitude in the unsigned type of the same width, with the sign
+# from comparing them, and converted to the type `F` once. Other numbers are subtracted as
+# usual.
+coordinate_difference(F, a, b) = a - b
+function coordinate_difference(F, a::Integer, b::Integer)
+    return integer_difference(F, promote(to_coordinate(a), to_coordinate(b))...)
+end
+function integer_difference(F, a::T, b::T) where {T <: FixedSigned}
+    return a >= b ? F(unsigned(a) - unsigned(b)) : -F(unsigned(b) - unsigned(a))
+end
+integer_difference(F, a, b) = a - b
 
 # Unsigned queries are converted to a signed type for the same reason. `UInt128` queries
 # above `typemax(Int128)` throw an `InexactError`.

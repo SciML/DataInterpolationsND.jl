@@ -159,6 +159,42 @@ end
     end
 end
 
+@testset "Differences with queries on integer grids do not overflow" begin
+    # Exact value of the linear interpolation with values `u` on the grid `t`
+    exact(u, t, x) = Float64(u[1] + (u[2] - u[1]) * (big(x) - big(t[1])) / (big(t[2]) - big(t[1])))
+    for (t, x) in (
+                (Int8[0, 100], Int8(-100)), (Int8[-100, 20], Int8(127)), ([0, 10], typemin(Int64)),
+                ([-10, 0], typemax(Int64)), ([0, 10], typemax(Int64)), (Int32[-2^30, 0], typemax(Int32)),
+            ), mode in (ET.Linear, ET.Extension)
+        interp = NDInterpolation([1.0, 3.0], LinearInterpolationDimension(t; extrapolation = mode, t_eval = [x]))
+        @test all(v -> v ≈ [exact([1.0, 3.0], t, x)], all_interfaces(interp, [x]))
+    end
+    @test NDInterpolation([1.0, 3.0], LinearInterpolationDimension(Int8[0, 100]))(Int8(-100)) == -1.0
+    # B-spline basis functions (`Extension`) and spline `Linear` extrapolation with integer
+    # knots match the same knots in floating point
+    for (t, x) in ((Int8[0, 50, 100], Int8(-100)), ([0, 5, 10], typemin(Int64)), ([-10, 5, 10], typemax(Int64))),
+            degree in (1, 2), mode in (ET.Extension, ET.Linear)
+        u = Float64.(1:(length(t) + degree - 1))
+        spline(t) = NDInterpolation(u, BSplineInterpolationDimension(t, degree; extrapolation = mode))
+        @test spline(t)(x) ≈ spline(Float64.(t))(Float64(x))
+        @test spline(t)(x; derivative_orders = (1,)) ≈ spline(Float64.(t))(Float64(x); derivative_orders = (1,))
+    end
+end
+
+@testset "Mixed grid and query types fold like the grid type" begin
+    fold = DataInterpolationsND.fold_extrapolation
+    # The period of a rational grid is rounded once for a floating point query
+    @test fold(LinearInterpolationDimension([1 // 10, 3 // 10]; extrapolation = ET.Periodic), -0.1) == (0.1, true)
+    # A Float32 grid with a Float64 query folds with the Float32 period
+    folded, keep_sign = fold(LinearInterpolationDimension(Float32[0.1, 0.3]; extrapolation = ET.Periodic), -0.1)
+    @test folded isa Float64 && keep_sign && isapprox(folded, 0.1f0; rtol = 4 * eps(Float32))
+    # The period of an integer grid with a floating point query cannot overflow
+    for t in ([0, 5 * 10^18], UInt[0, 5 * 10^18]), (mode, expected) in ((ET.Periodic, 0.2), (ET.Reflective, 0.8))
+        interp = NDInterpolation([0.0, 1.0], LinearInterpolationDimension(t; extrapolation = mode, t_eval = [6.0e18]))
+        @test all(v -> v ≈ [expected], all_interfaces(interp, [6.0e18]))
+    end
+end
+
 @testset "Exact folding of fixed width integers" begin
     # The unsigned wrap around arithmetic matches exact BigInt folding, including the
     # mirroring sign at points that fold onto the grid ends and spans close to `2^nbits`
