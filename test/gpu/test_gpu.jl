@@ -248,6 +248,20 @@ else
             @test Array(eval_grid(shifted)) ≈ Array(eval_grid(itp_gpu))
         end
 
+        @testset "Integer grids ($mode)" for mode in (ET.Linear, ET.Periodic, ET.Reflective)
+            # Integer folding must compile without 128-bit integers
+            for (t, xs) in (([0, 3, 7, 10], [-13, 0, 5, 52]), (Bool[false, true], [-3, 0, 1, 4]))
+                u = Float64.(1:length(t)) .^ 2
+                itp_cpu = NDInterpolation(u, LinearInterpolationDimension(t; extrapolation = mode, t_eval = xs))
+                itp_gpu = NDInterpolation(AT(u), LinearInterpolationDimension(AT(t); extrapolation = mode, t_eval = AT(xs)))
+                for orders in ((0,), (1,))
+                    @test Array(eval_grid(itp_gpu; derivative_orders = orders)) == eval_grid(itp_cpu; derivative_orders = orders)
+                    @test Array(eval_unstructured(itp_gpu; derivative_orders = orders)) == eval_unstructured(itp_cpu; derivative_orders = orders)
+                end
+                @test Array(evaluate.(Ref(adapt(AT, itp_cpu)), Ref((0,)), AT(xs))) == [itp_cpu(x) for x in xs]
+            end
+        end
+
         @testset "None checks multi-point queries on the host" begin
             t = [0.0, 0.5, 1.0]
             dims(array, xs) = (

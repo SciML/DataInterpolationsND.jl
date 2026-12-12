@@ -78,42 +78,80 @@ end
 function hold_edge(dim, t)
     boundary, mode, outside = extrapolation_boundary(dim, t)
     hold = outside && mode == ExtrapolationType.Constant
-    return hold ? boundary + zero(t) : t, hold
+    return hold ? to_coordinate(boundary) + zero(t) : t, hold
 end
+
+const SmallUnsigned = Union{UInt8, UInt16, UInt32, UInt64}
+const FixedSigned = Union{Int8, Int16, Int32, Int64, Int128}
 
 """
     fold_extrapolation(dim, t) -> (t_folded, keep_sign)
 
 Map `t` onto the grid of `dim` for `Periodic` and `Reflective` extrapolation; other modes
-and points in the grid keep the value of `t`. The result is always promoted with the grid
-element type, where integer grids are widened (see `widen_grid`), so it has one type for
-every mode and coordinates stay exact on integer grids. `keep_sign` is `false` on mirrored
+and points in the grid keep the value of `t`. The result always has the type of `t`
+promoted with the coordinate type of the grid (see `coordinate_type`), so it has one type
+for every mode and coordinates stay exact on integer grids. `keep_sign` is `false` on mirrored
 copies of a reflective dimension, where odd derivatives change sign.
 """
 function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
-    # Both branches return the same type: the query promoted with the (widened) grid type
-    t = widen_query(t)
+    t = signed_query(t)
+    # Every branch returns this type
+    T = promote_type(typeof(t), coordinate_type(eltype(dim.t)))
     mode = dim.extrapolation
     if !(mode == ExtrapolationType.Periodic || mode == ExtrapolationType.Reflective)
-        return t + zero(widen_grid(zero(eltype(dim.t)))), true
+        return convert(T, t), true
     end
-    t0 = widen_grid(first(dim.t))
-    t1 = widen_grid(last(dim.t))
+    t0 = first(dim.t)
+    t1 = last(dim.t)
     value = search_value(t)
     if isone(length(dim.t)) || (t0 <= value <= t1)
-        return t + zero(t0), true
+        return convert(T, t), true
     end
-    # The folded point is assembled as `(t - value) + folded_value` so that dual numbers
-    # keep their partials (with flipped sign on mirrored copies).
+    # Fold in the coordinate type. The folded point lies in the grid, so it fits in `T`.
+    S = promote_type(typeof(value), coordinate_type(eltype(dim.t)))
+    folded, keep_sign = fold_value(
+        convert(S, value), convert(S, t0), convert(S, t1), mode == ExtrapolationType.Periodic
+    )
+    # The folded point is assembled as `(t - value) + folded` so that dual numbers keep
+    # their partials (with flipped sign on mirrored copies).
+    return convert(T, keep_sign ? (t - value) + folded : (value - t) + folded), keep_sign
+end
+
+# Fold `value` outside `[t0, t1]` onto the grid: `r = mod(value - t0, P)` with the period
+# `P = t1 - t0` (`Periodic`) or `P = 2(t1 - t0)` (`Reflective`, mirrored if `r > t1 - t0`).
+function fold_value(value, t0, t1, periodic::Bool)
     period = t1 - t0
-    if mode == ExtrapolationType.Periodic
-        return (t - value) + (t0 + mod_offset(value, t0, period)), true
-    end
+    periodic && return t0 + mod_offset(value, t0, period), true
     r = mod_offset(value, t0, 2 * period)
-    return if r <= period
-        (t - value) + (t0 + r), true
+    return r <= period ? (t0 + r, true) : (t1 - (r - period), false)
+end
+
+# Fixed width signed integers fold exactly without a wider type: the span and the distance
+# of `value` to `t0` are below `2^nbits`, so they are exact in the unsigned type of the same
+# width with wrap around arithmetic, as is the folded point, which lies in the grid. The
+# reflective case uses the parity of the number of spans instead of `2(t1 - t0)`, which can
+# overflow. The results match `fold_value` for other number types, including the sign at
+# points that fold onto the grid ends.
+function fold_value(value::T, t0::T, t1::T, periodic::Bool) where {T <: FixedSigned}
+    span = unsigned(t1) - unsigned(t0)
+    above = value > t1
+    distance = above ? unsigned(value) - unsigned(t0) : unsigned(t0) - unsigned(value)
+    k, rem = divrem(distance, span)
+    # `r = mod(value - t0, P)` is represented as `r = rem′` (not mirrored) or
+    # `r = span + rem′` (mirrored)
+    mirrored, rem′ = if periodic
+        false, (above || iszero(rem)) ? rem : span - rem
+    elseif above
+        isodd(k) && !iszero(rem), (isodd(k) && iszero(rem)) ? span : rem
+    elseif iszero(rem)
+        false, isodd(k) ? span : zero(span)
     else
-        (value - t) + (t1 - (r - period)), false
+        iseven(k), span - rem
+    end
+    return if mirrored
+        (unsigned(t1) - rem′) % T, false
+    else
+        (unsigned(t0) + rem′) % T, true
     end
 end
 
@@ -125,14 +163,22 @@ end
 # the query.
 mod_offset(value, t0, period) = mod(mod(value, period) - mod(t0, period), period)
 
-# Integer grids are widened to a wider signed type, so that the grid span and twice the
-# grid span cannot overflow and differences with negative queries cannot wrap around for
-# unsigned grids. Unsigned queries are widened for the same reason. 128-bit integers widen
-# to `BigInt`, which allocates and cannot be used in GPU kernels.
-widen_grid(x::Integer) = signed(widen(x))
-widen_grid(x) = x
-widen_query(x::Unsigned) = signed(widen(x))
-widen_query(x) = x
+# Coordinate type of a grid element type. Unsigned grids use a wider signed type, so that
+# differences with queries below the grid cannot wrap around; other types are unchanged
+# (`Bool` grids use `Int`). `UInt128` grids use `Int128`, so for them grid points and
+# queries above `typemax(Int128)` are not supported. `UInt64` grids use `Int128`, which not
+# every GPU backend supports.
+coordinate_type(::Type{T}) where {T <: SmallUnsigned} = signed(widen(T))
+coordinate_type(::Type{UInt128}) = Int128
+coordinate_type(::Type{Bool}) = Int
+coordinate_type(::Type{T}) where {T} = T
+to_coordinate(x) = convert(coordinate_type(typeof(x)), x)
+
+# Unsigned queries are converted to a signed type for the same reason. `UInt128` queries
+# above `typemax(Int128)` throw an `InexactError`.
+signed_query(x::SmallUnsigned) = signed(widen(x))
+signed_query(x::UInt128) = Int128(x)
+signed_query(x) = x
 
 function fold_extrapolation(
         interp_dims::NTuple{N_in, AbstractInterpolationDimension},

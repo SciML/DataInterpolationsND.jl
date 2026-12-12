@@ -14,8 +14,10 @@ function _interpolate!(
     any(i -> (held[i][2] || single[i]) && derivative_orders[i] > 0, 1:N_in) && return out
     t_eval = ntuple(i -> held[i][1], N_in)
 
-    tᵢ = ntuple(i -> A.interp_dims[i].t[idx[i]], N_in)
-    tᵢ₊₁ = ntuple(i -> A.interp_dims[i].t[idx[i] + !single[i]], N_in)
+    # Grid points in their coordinate type, so that differences with the query cannot
+    # wrap around on unsigned grids
+    tᵢ = ntuple(i -> to_coordinate(A.interp_dims[i].t[idx[i]]), N_in)
+    tᵢ₊₁ = ntuple(i -> to_coordinate(A.interp_dims[i].t[idx[i] + !single[i]]), N_in)
 
     # Size of the (hyper)rectangle `t` is in
     t_vol = one(eltype(tᵢ))

@@ -159,15 +159,56 @@ end
     end
 end
 
+@testset "Exact folding of fixed width integers" begin
+    # The unsigned wrap around arithmetic matches exact BigInt folding, including the
+    # mirroring sign at points that fold onto the grid ends and spans close to `2^nbits`
+    fold_value = DataInterpolationsND.fold_value
+    agrees(x, a, b, periodic) = fold_value(x, a, b, periodic) == fold_value(big(x), big(a), big(b), periodic)
+    for periodic in (true, false)
+        @test all(
+            agrees(x, a, b, periodic) for a in Int8(-128):Int8(9):Int8(126)
+                for b in (a + Int8(1)):Int8(5):Int8(127) for x in typemin(Int8):typemax(Int8) if !(a <= x <= b)
+        )
+        for T in (Int64, Int128), (a, b) in ((typemin(T) + T(3), typemax(T) - T(5)), (T(-7), T(2)^(8sizeof(T) - 2)))
+            queries = (typemin(T), typemin(T) + T(1), a - T(1), b + T(1), typemax(T) - T(1), typemax(T))
+            @test all(agrees(x, a, b, periodic) for x in queries if !(a <= x <= b))
+        end
+    end
+end
+
 @testset "Folding is type stable" begin
     fold = DataInterpolationsND.fold_extrapolation
     for (t, x) in (
                 (UInt[1, 2], -1), (UInt[1, 2], 1), ([1, 2], Int32(5)), ([1, 2], UInt(5)),
                 ([1 // 1, 2 // 1], 5), ([1.0, 2.0], 5.0f0), ([1.0f0, 2.0f0], 5),
+                (Int128[1, 2], 5), (Int128[1, 2], 1.5), (UInt128[1, 2], -1),
+                ([1.0, 2.0], UInt128(5)), (Bool[false, true], 3), (Bool[false, true], 0.5),
             ), mode in (ET.Linear, ET.Periodic, ET.Reflective)
         dim = LinearInterpolationDimension(t; extrapolation = mode)
         @test @inferred(fold(dim, x)) isa Tuple{Number, Bool}
         @test @inferred(NDInterpolation([1.0, 3.0], dim)(x)) isa Float64
+    end
+    # Coordinates are only widened where differences could wrap around
+    for (t, x, T) in (
+                ([1, 2], 5, Int64), ([1, 2], Int32(5), Int64), (UInt[1, 2], 5, Int128),
+                (Int128[1, 2], 5, Int128), (UInt128[1, 2], 5, Int128), ([1.0, 2.0], UInt128(5), Float64),
+                (Bool[false, true], 3, Int64), (Int8[1, 2], Int8(5), Int8),
+            ), mode in (ET.Linear, ET.Periodic, ET.Reflective)
+        @test fold(LinearInterpolationDimension(t; extrapolation = mode), x)[1] isa T
+    end
+end
+
+@testset "128-bit and Bool grids" begin
+    for (t, x, expected) in (
+            (Int128[1, 2], 1.5, 2.0), (Int128[1, 2], Int128(5), 9.0), (UInt128[1, 2], 5, 9.0),
+            (UInt128[1, 2], -1, -3.0), ([1.0, 2.0], UInt128(5), 9.0), (Bool[false, true], 0.5, 2.0),
+        )
+        dim = LinearInterpolationDimension(t; t_eval = [x])
+        @test all(==([expected]), all_interfaces(NDInterpolation([1.0, 3.0], dim), [x]))
+    end
+    for (mode, expected) in ((ET.Periodic, 1.0), (ET.Reflective, 3.0))
+        dim = LinearInterpolationDimension(Bool[false, true]; extrapolation = mode, t_eval = [3])
+        @test all(==([expected]), all_interfaces(NDInterpolation([1.0, 3.0], dim), [3]))
     end
 end
 
@@ -335,8 +376,9 @@ end
         alloc(interp, (-1.3, 5.2), orders)
         @test alloc(interp, (-1.3, 5.2), orders) == 0
     end
-    # Integer grids and queries, which are widened when folding
-    for mode in (ET.Linear, ET.Periodic, ET.Reflective), grid in ([0, 3, 7, 10], UInt[0, 3, 7, 10])
+    # Integer grids and queries, which are widened when folding or unsigned
+    for mode in (ET.Linear, ET.Periodic, ET.Reflective),
+            grid in ([0, 3, 7, 10], UInt[0, 3, 7, 10], Int128[0, 3, 7, 10], UInt128[0, 3, 7, 10])
         interp = NDInterpolation(
             [sin(i) + cos(j) for i in 1:4, j in 1:4],
             ntuple(_ -> LinearInterpolationDimension(grid; extrapolation = mode), 2)
@@ -345,5 +387,11 @@ end
             alloc(interp, (-13, 52), orders)
             @test alloc(interp, (-13, 52), orders) == 0
         end
+        interp = NDInterpolation(
+            [sin(i) + cos(j) for i in 1:2, j in 1:2],
+            ntuple(_ -> LinearInterpolationDimension(Bool[false, true]; extrapolation = mode), 2)
+        )
+        alloc(interp, (-13, 2), (0, 0))
+        @test alloc(interp, (-13, 2), (0, 0)) == 0
     end
 end
