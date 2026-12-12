@@ -51,6 +51,11 @@ coincide. `Constant`, `Linear` and `Extension` all hold the edge for constant di
 NURBS supports every mode except `Linear`, which is rejected when constructing an
 interpolation with `NURBSWeights`.
 
+With `None`, `eval_grid` and `eval_unstructured` check the `t_eval` points on the host
+and throw an `ExtrapolationError`, but scalar evaluation inside a device kernel (for
+example broadcasting an interpolation over GPU arrays) raises the backend's kernel
+exception instead of an `ExtrapolationError` for points outside the grid.
+
 `ExtrapolationType.Constant` holds the value at the boundary of that dimension.
 Other dimensions continue to interpolate independently. Derivatives along a held
 axis are zero strictly outside its grid; at the boundary they use the interpolation's

@@ -137,6 +137,38 @@ end
         dim = LinearInterpolationDimension(UInt[2, 6]; extrapolation = mode, t_eval = ts)
         @test all(==(expected), all_interfaces(NDInterpolation([0.0, 4.0], dim), ts))
     end
+    # Negative queries without folding do not wrap around either
+    for mode in (ET.Linear, ET.Extension)
+        dim = LinearInterpolationDimension(UInt[1, 2]; extrapolation = mode, t_eval = [-1])
+        @test all(==([-10.0]), all_interfaces(NDInterpolation([10.0, 20.0], dim), [-1]))
+    end
+    # Unsigned queries on a signed grid
+    dim = LinearInterpolationDimension([5, 10]; t_eval = UInt[0])
+    @test all(==([-1.0]), all_interfaces(NDInterpolation([0.0, 1.0], dim), UInt[0]))
+end
+
+@testset "Integer grid spans do not overflow" begin
+    # Twice the span exceeds `typemax(Int64)`
+    for (mode, expected) in ((ET.Periodic, 0.2), (ET.Reflective, 0.8))
+        dim = LinearInterpolationDimension([0, 5 * 10^18]; extrapolation = mode, t_eval = [6 * 10^18])
+        @test all(v -> v ≈ [expected], all_interfaces(NDInterpolation([0.0, 1.0], dim), [6 * 10^18]))
+    end
+    for (mode, expected) in ((ET.Periodic, 1 / 3), (ET.Reflective, 2 / 3))
+        dim = LinearInterpolationDimension(Int8[-60, 60]; extrapolation = mode, t_eval = Int8[100])
+        @test all(v -> v ≈ [expected], all_interfaces(NDInterpolation([0.0, 1.0], dim), Int8[100]))
+    end
+end
+
+@testset "Folding is type stable" begin
+    fold = DataInterpolationsND.fold_extrapolation
+    for (t, x) in (
+                (UInt[1, 2], -1), (UInt[1, 2], 1), ([1, 2], Int32(5)), ([1, 2], UInt(5)),
+                ([1 // 1, 2 // 1], 5), ([1.0, 2.0], 5.0f0), ([1.0f0, 2.0f0], 5),
+            ), mode in (ET.Linear, ET.Periodic, ET.Reflective)
+        dim = LinearInterpolationDimension(t; extrapolation = mode)
+        @test @inferred(fold(dim, x)) isa Tuple{Number, Bool}
+        @test @inferred(NDInterpolation([1.0, 3.0], dim)(x)) isa Float64
+    end
 end
 
 # Folded point and derivative sign from 512 bit arithmetic on the exact inputs
@@ -169,6 +201,22 @@ end
     for (mode, expected) in ((ET.Periodic, 0.875), (ET.Reflective, 0.125))
         interp = NDInterpolation(T[0, 1], LinearInterpolationDimension(t; extrapolation = mode, t_eval = [T(1.0e15)]))
         @test all(==(T[expected]), all_interfaces(interp, [T(1.0e15)]))
+    end
+end
+
+@testset "Phase with an inexact period" begin
+    # `1.0 - 0.1` rounds, and the rounding error of the period accumulates over the
+    # `x / period` periods between the query and the grid. The folded point is then only
+    # accurate on the scale of the float spacing at the query, `eps(x)`. The query folds
+    # to the middle of the grid: near the ends a periodic phase error of this size can
+    # jump between the ends of the grid.
+    t = [0.1, 1.0]
+    x = 1.0e15 + 0.5
+    for mode in (ET.Periodic, ET.Reflective)
+        interp = NDInterpolation([0.0, 1.0], LinearInterpolationDimension(t; extrapolation = mode, t_eval = [x]))
+        folded, _ = reference_fold(x, t..., mode)
+        expected = Float64((folded - t[1]) / (t[2] - t[1]))
+        @test all(v -> isapprox(v, [expected]; atol = eps(x) / (t[2] - t[1])), all_interfaces(interp, [x]))
     end
 end
 
@@ -286,5 +334,16 @@ end
     for orders in ((0, 0), (1, 1))
         alloc(interp, (-1.3, 5.2), orders)
         @test alloc(interp, (-1.3, 5.2), orders) == 0
+    end
+    # Integer grids and queries, which are widened when folding
+    for mode in (ET.Linear, ET.Periodic, ET.Reflective), grid in ([0, 3, 7, 10], UInt[0, 3, 7, 10])
+        interp = NDInterpolation(
+            [sin(i) + cos(j) for i in 1:4, j in 1:4],
+            ntuple(_ -> LinearInterpolationDimension(grid; extrapolation = mode), 2)
+        )
+        for orders in ((0, 0), (1, 1))
+            alloc(interp, (-13, 52), orders)
+            @test alloc(interp, (-13, 52), orders) == 0
+        end
     end
 end

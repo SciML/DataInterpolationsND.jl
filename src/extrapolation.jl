@@ -7,7 +7,8 @@ for both sides of a dimension. Different dimensions can use different modes; whe
 dimensions are out of range at once, the per-dimension rules compose as a tensor product.
 
   - `ExtrapolationType.None`: throw an [`DataInterpolationsND.ExtrapolationError`](@ref)
-    when evaluating outside the grid.
+    when evaluating outside the grid. Scalar evaluation inside a device kernel raises the
+    backend's kernel exception instead.
   - `ExtrapolationType.Constant`: hold the boundary value. Derivatives along an axis
     strictly outside its grid are zero; derivatives at the boundary use the interpolation.
   - `ExtrapolationType.Linear`: continue with the boundary value and the boundary slope,
@@ -84,23 +85,24 @@ end
     fold_extrapolation(dim, t) -> (t_folded, keep_sign)
 
 Map `t` onto the grid of `dim` for `Periodic` and `Reflective` extrapolation; other modes
-and points in the grid return `t` unchanged (promoted with a floating point grid element
-type). `keep_sign` is `false` on mirrored copies of a reflective dimension, where odd
-derivatives change sign.
+and points in the grid keep the value of `t`. The result is always promoted with the grid
+element type, where integer grids are widened (see `widen_grid`), so it has one type for
+every mode and coordinates stay exact on integer grids. `keep_sign` is `false` on mirrored
+copies of a reflective dimension, where odd derivatives change sign.
 """
 function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
-    t0 = first(dim.t)
-    t1 = last(dim.t)
+    # Both branches return the same type: the query promoted with the (widened) grid type
+    t = widen_query(t)
     mode = dim.extrapolation
-    value = search_value(t)
-    if !(mode == ExtrapolationType.Periodic || mode == ExtrapolationType.Reflective) ||
-            isone(length(dim.t)) || (t0 <= value <= t1)
-        return promote_query(t, t0), true
+    if !(mode == ExtrapolationType.Periodic || mode == ExtrapolationType.Reflective)
+        return t + zero(widen_grid(zero(eltype(dim.t)))), true
     end
-    # Unsigned integers are widened to a signed type so that subtractions cannot wrap around
-    t0 = signed_wide(t0)
-    t1 = signed_wide(t1)
-    value = signed_wide(value)
+    t0 = widen_grid(first(dim.t))
+    t1 = widen_grid(last(dim.t))
+    value = search_value(t)
+    if isone(length(dim.t)) || (t0 <= value <= t1)
+        return t + zero(t0), true
+    end
     # The folded point is assembled as `(t - value) + folded_value` so that dual numbers
     # keep their partials (with flipped sign on mirrored copies).
     period = t1 - t0
@@ -117,15 +119,20 @@ end
 
 # `mod(value - t0, period)`. Both operands are reduced modulo the period first, which is
 # exact, so that the subtraction cannot round away the grid origin `t0` for queries far
-# away from the grid.
+# away from the grid. The fold is exact only when the period `t1 - t0` is exactly
+# representable; otherwise its rounding error accumulates over the number of periods
+# between the query and the grid, giving an error on the scale of the float spacing at
+# the query.
 mod_offset(value, t0, period) = mod(mod(value, period) - mod(t0, period), period)
 
-# Queries in the grid keep their exact value, only floating point grids promote them
-promote_query(t, t0::AbstractFloat) = t + zero(t0)
-promote_query(t, t0) = t
-
-signed_wide(x::Unsigned) = signed(widen(x))
-signed_wide(x) = x
+# Integer grids are widened to a wider signed type, so that the grid span and twice the
+# grid span cannot overflow and differences with negative queries cannot wrap around for
+# unsigned grids. Unsigned queries are widened for the same reason. 128-bit integers widen
+# to `BigInt`, which allocates and cannot be used in GPU kernels.
+widen_grid(x::Integer) = signed(widen(x))
+widen_grid(x) = x
+widen_query(x::Unsigned) = signed(widen(x))
+widen_query(x) = x
 
 function fold_extrapolation(
         interp_dims::NTuple{N_in, AbstractInterpolationDimension},
