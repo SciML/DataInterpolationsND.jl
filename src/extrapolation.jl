@@ -183,8 +183,9 @@ to_coordinate(x) = convert(coordinate_type(typeof(x)), x)
 # `a - b` of two coordinates, used where a query is subtracted from a grid point or the
 # other way around. Fixed width signed integers can overflow there, so their difference is
 # computed in the result type `F`: for fixed width integer types `F` it is exact when it
-# fits in `F` and wraps around in `F` otherwise, as integer arithmetic does; for other
-# integer types (e.g. `BigInt`) it is exact; and otherwise it is computed exactly as a
+# fits in `F` and wraps around in `F` otherwise, as integer arithmetic does (`Bool` wraps
+# modulo 2, giving `true` for an odd difference); for other integer types (e.g. `BigInt`)
+# it is exact; and otherwise it is computed exactly as a
 # magnitude in the unsigned type of the same width, with the sign from comparing the
 # coordinates, and converted to `F` once. Other numbers are subtracted as usual.
 coordinate_difference(F, a, b) = a - b
@@ -193,6 +194,8 @@ function coordinate_difference(F, a::Integer, b::Integer)
 end
 function integer_difference(::Type{F}, a::T, b::T) where {F, T <: FixedSigned}
     F <: FixedInteger && return (a % F) - (b % F)
+    # `Bool` wraps modulo 2; `Bool - Bool` would be an `Int`, so use `xor`
+    F === Bool && return xor(a % Bool, b % Bool)
     F <: Integer && return F(a) - F(b)
     return a >= b ? F(unsigned(a) - unsigned(b)) : -F(unsigned(b) - unsigned(a))
 end

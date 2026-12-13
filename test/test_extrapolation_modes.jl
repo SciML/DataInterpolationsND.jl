@@ -335,7 +335,7 @@ end
     # Differences of fixed width coordinates in an integer type: exact if they fit, wrapped
     # around in that type otherwise, and exact for BigInt
     difference = DataInterpolationsND.coordinate_difference
-    for F in (Int8, UInt8, Int16, Int64, BigInt)
+    for F in (Bool, Int8, UInt8, Int16, Int64, BigInt)
         expected(a, b) = F == BigInt ? big(a) - big(b) : (big(a) - big(b)) % F
         @test all(
             difference(F, a, b) == expected(a, b) && difference(F, a, b) isa F
@@ -344,6 +344,15 @@ end
     end
     @test difference(BigInt, typemax(Int), typemin(Int)) == big(2)^64 - 1
     @test difference(Int128, typemin(Int), typemax(Int)) == -(Int128(2)^64 - 1)
+    # Bool wraps modulo 2, also where the difference overflows the coordinate type
+    @test difference(Bool, 2, 1) === true
+    @test difference(Bool, typemin(Int), typemax(Int)) === true
+    @test difference(Bool, typemax(UInt), UInt(0)) === true
+    # Bool values on an Int grid queried at a Bool
+    for (u, expected) in (([false, true], 0), ([true, false], 1))
+        interp = NDInterpolation(u, LinearInterpolationDimension([1, 2]; t_eval = [true]))
+        @test all(==([expected]), all_interfaces(interp, [true]))
+    end
     # BigInt queries on an Int8 grid whose span does not fit in Int8
     fold = DataInterpolationsND.fold_extrapolation
     fold_value = DataInterpolationsND.fold_value
