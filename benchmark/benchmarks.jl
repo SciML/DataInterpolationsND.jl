@@ -42,3 +42,17 @@ SUITE["2d"]["bspline_eval"] = @benchmarkable foreach(p -> $itp_2d_bs(p), $pts_2d
 SUITE["2d"]["bspline_derivative"] = @benchmarkable foreach(
     p -> $itp_2d_bs(p; derivative_orders = (1, 0)), $pts_2d
 )
+
+SUITE["4d"] = BenchmarkGroup()
+dims_4d = ntuple(_ -> BSplineInterpolationDimension([0.0, 1.0], 3), 4)
+itp_4d = NDInterpolation(reshape(sin.(1:256), 4, 4, 4, 4), dims_4d)
+pts_4d = [(x, 0.31, 0.57, 0.73) for x in range(0.01, 0.99; length = 600)]
+SUITE["4d"]["bspline_single_partial"] = @benchmarkable foreach(
+    p -> $itp_4d(p; derivative_orders = (1, 0, 0, 0)), $pts_4d
+)
+SUITE["4d"]["bspline_last_partial"] = @benchmarkable foreach(
+    p -> $itp_4d(p; derivative_orders = (0, 0, 0, 1)), $pts_4d
+)
+SUITE["4d"]["bspline_mixed_partial"] = @benchmarkable foreach(
+    p -> $itp_4d(p; derivative_orders = (1, 1, 0, 0)), $pts_4d
+)
