@@ -149,11 +149,13 @@ end
 end
 
 @testset "Integer grid spans do not overflow" begin
-    # Twice the span exceeds `typemax(T)`
+    # Twice the span exceeds `typemax(T)`. The query has the grid type: `6k` alone would
+    # promote an Int32 `k` to Int64 on 64-bit platforms, but not on 32-bit ones.
     for T in (Int32, Int64), (mode, expected) in ((ET.Periodic, 0.2), (ET.Reflective, 0.8))
         k = typemax(T) ÷ T(9)
-        dim = LinearInterpolationDimension(T[0, 5k]; extrapolation = mode, t_eval = [6k])
-        @test all(v -> v ≈ [expected], all_interfaces(NDInterpolation([0.0, 1.0], dim), [6k]))
+        ts = T[6k]
+        dim = LinearInterpolationDimension(T[0, 5k]; extrapolation = mode, t_eval = ts)
+        @test all(v -> v ≈ [expected], all_interfaces(NDInterpolation([0.0, 1.0], dim), ts))
     end
     for (mode, expected) in ((ET.Periodic, 1 / 3), (ET.Reflective, 2 / 3))
         dim = LinearInterpolationDimension(Int8[-60, 60]; extrapolation = mode, t_eval = Int8[100])
@@ -338,9 +340,10 @@ end
     # Integer arithmetic of the same width wraps around as before
     interp = NDInterpolation([0, 1], LinearInterpolationDimension([0, 1]; t_eval = [typemin(Int)]))
     @test all(==([typemin(Int)]), all_interfaces(interp, [typemin(Int)]))
-    # Narrow coordinates with wider integer values are exact
+    # Narrow coordinates with wider integer values are exact. The values are Int64 so that
+    # they are wider than the Int32 coordinates also where `Int` is Int32.
     for (t, x, expected) in ((Int8[0, 1], Int8(-128), -127), (Int32[0, 1], typemin(Int32), -2147483647))
-        interp = NDInterpolation([1, 2], LinearInterpolationDimension(t; t_eval = [x]))
+        interp = NDInterpolation(Int64[1, 2], LinearInterpolationDimension(t; t_eval = [x]))
         @test all(==([expected]), all_interfaces(interp, [x]))
     end
     # Differences of fixed width coordinates in an integer type: exact if they fit, wrapped
