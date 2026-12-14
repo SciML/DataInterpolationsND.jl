@@ -127,12 +127,13 @@ function all_interfaces(interp, ts; derivative_orders = (0,))
 end
 
 @testset "Integer grids keep exact coordinates" begin
-    # Adjacent integers above 2^53 are not distinct in Float64
-    t = UInt[2^53, 2^53 + 1]
+    # Adjacent integers above 2^53 are not distinct in Float64 (64-bit integers also on
+    # 32-bit platforms, where `2^53` would wrap around in `Int`)
+    t = UInt64(2)^53 .+ UInt64[0, 1]
     interp = NDInterpolation([10.0, 20.0], ConstantInterpolationDimension(t; t_eval = [t[2]]))
     @test all(==([20.0]), all_interfaces(interp, [t[2]]))
     # Negative and far out queries fold without unsigned wrap around
-    ts = [-1, 7, 2^53 + 1]
+    ts = Int64[-1, 7, Int64(2)^53 + 1]
     for (mode, expected) in ((ET.Periodic, [1.0, 1.0, 3.0]), (ET.Reflective, [3.0, 3.0, 1.0]))
         dim = LinearInterpolationDimension(UInt[2, 6]; extrapolation = mode, t_eval = ts)
         @test all(==(expected), all_interfaces(NDInterpolation([0.0, 4.0], dim), ts))
@@ -148,10 +149,11 @@ end
 end
 
 @testset "Integer grid spans do not overflow" begin
-    # Twice the span exceeds `typemax(Int64)`
-    for (mode, expected) in ((ET.Periodic, 0.2), (ET.Reflective, 0.8))
-        dim = LinearInterpolationDimension([0, 5 * 10^18]; extrapolation = mode, t_eval = [6 * 10^18])
-        @test all(v -> v ≈ [expected], all_interfaces(NDInterpolation([0.0, 1.0], dim), [6 * 10^18]))
+    # Twice the span exceeds `typemax(T)`
+    for T in (Int32, Int64), (mode, expected) in ((ET.Periodic, 0.2), (ET.Reflective, 0.8))
+        k = typemax(T) ÷ T(9)
+        dim = LinearInterpolationDimension(T[0, 5k]; extrapolation = mode, t_eval = [6k])
+        @test all(v -> v ≈ [expected], all_interfaces(NDInterpolation([0.0, 1.0], dim), [6k]))
     end
     for (mode, expected) in ((ET.Periodic, 1 / 3), (ET.Reflective, 2 / 3))
         dim = LinearInterpolationDimension(Int8[-60, 60]; extrapolation = mode, t_eval = Int8[100])
@@ -189,9 +191,11 @@ end
     folded, keep_sign = fold(LinearInterpolationDimension(Float32[0.1, 0.3]; extrapolation = ET.Periodic), -0.1)
     @test folded isa Float64 && keep_sign && isapprox(folded, 0.1f0; rtol = 4 * eps(Float32))
     # The period of an integer grid with a floating point query cannot overflow
-    for t in ([0, 5 * 10^18], UInt[0, 5 * 10^18]), (mode, expected) in ((ET.Periodic, 0.2), (ET.Reflective, 0.8))
-        interp = NDInterpolation([0.0, 1.0], LinearInterpolationDimension(t; extrapolation = mode, t_eval = [6.0e18]))
-        @test all(v -> v ≈ [expected], all_interfaces(interp, [6.0e18]))
+    for T in (Int32, Int64, UInt32, UInt64), (mode, expected) in ((ET.Periodic, 0.2), (ET.Reflective, 0.8))
+        k = T(typemax(signed(T)) ÷ 9)
+        x = Float64(6k)
+        interp = NDInterpolation([0.0, 1.0], LinearInterpolationDimension(T[0, 5k]; extrapolation = mode, t_eval = [x]))
+        @test all(v -> v ≈ [expected], all_interfaces(interp, [x]))
     end
 end
 
@@ -224,11 +228,13 @@ end
         @test @inferred(fold(dim, x)) isa Tuple{Number, Bool}
         @test @inferred(NDInterpolation([1.0, 3.0], dim)(x)) isa Float64
     end
-    # Coordinates are only widened where differences could wrap around
+    # Coordinates are only widened where differences could wrap around. `Int` and `UInt`
+    # are 32 bits wide on 32-bit platforms, so the fixed width cases name their widths.
     for (t, x, T) in (
-                ([1, 2], 5, Int64), ([1, 2], Int32(5), Int64), (UInt[1, 2], 5, Int128),
+                ([1, 2], 5, Int), ([1, 2], Int32(5), Int), (UInt[1, 2], 5, signed(widen(UInt))),
+                (Int64[1, 2], Int32(5), Int64), (UInt32[1, 2], Int32(5), Int64), (UInt64[1, 2], 5, Int128),
                 (Int128[1, 2], 5, Int128), (UInt128[1, 2], 5, Int128), ([1.0, 2.0], UInt128(5), Float64),
-                (Bool[false, true], 3, Int64), (Int8[1, 2], Int8(5), Int8),
+                (Bool[false, true], 3, Int), (Int8[1, 2], Int8(5), Int8),
             ), mode in (ET.Linear, ET.Periodic, ET.Reflective)
         @test fold(LinearInterpolationDimension(t; extrapolation = mode), x)[1] isa T
     end
@@ -307,17 +313,22 @@ end
         reference, sign = reference_fold(x, t..., mode)
         @test isapprox(folded, reference; atol = 4 * eps(x)) && keep_sign == (sign == 1)
     end
-    # Rational grids whose span or twice the span overflows the rational type
-    for (t, mode) in ((Rational{Int}[0, 2^62], ET.Reflective), ([1 // 3, 1 // 1, 2^62 // 1], ET.Periodic))
-        dim = LinearInterpolationDimension(t; extrapolation = mode)
-        period = Float64(big(t[end]) - big(t[1]))
-        for x in (-1.0, -1.5e18, 7.0e18)
-            folded, _ = fold(dim, x)
-            reference, _ = reference_fold(x, t[1], t[end], mode)
-            # Within the float spacing of the period, modulo the period for queries that
-            # fold onto the grid ends
-            error = abs(folded - reference)
-            @test min(error, abs(error - period)) <= 4 * eps(period)
+    # Rational grids whose span or twice the span overflows the rational type. The queries
+    # scale with the grid by a power of two, so they are exact for both widths.
+    for T in (Int32, Int64)
+        top = T(2)^(8sizeof(T) - 2)
+        scale = Float64(top) / 2.0^62
+        for (t, mode) in ((Rational{T}[0, top], ET.Reflective), (Rational{T}[1 // 3, 1 // 1, top // 1], ET.Periodic))
+            dim = LinearInterpolationDimension(t; extrapolation = mode)
+            period = Float64(big(t[end]) - big(t[1]))
+            for x in (-1.0, -1.5e18 * scale, 7.0e18 * scale)
+                folded, _ = fold(dim, x)
+                reference, _ = reference_fold(x, t[1], t[end], mode)
+                # Within the float spacing of the period, modulo the period for queries
+                # that fold onto the grid ends
+                error = abs(folded - reference)
+                @test min(error, abs(error - period)) <= 4 * eps(period)
+            end
         end
     end
     @test fold(LinearInterpolationDimension([1 // 10, 3 // 10]; extrapolation = ET.Periodic), -0.1) == (0.1, true)
@@ -342,8 +353,10 @@ end
                 for a in typemin(Int8):typemax(Int8) for b in typemin(Int8):typemax(Int8)
         )
     end
-    @test difference(BigInt, typemax(Int), typemin(Int)) == big(2)^64 - 1
-    @test difference(Int128, typemin(Int), typemax(Int)) == -(Int128(2)^64 - 1)
+    for T in (Int32, Int64)
+        @test difference(BigInt, typemax(T), typemin(T)) == big(2)^(8sizeof(T)) - 1
+        @test difference(Int128, typemin(T), typemax(T)) == -(Int128(2)^(8sizeof(T)) - 1)
+    end
     # Bool wraps modulo 2, also where the difference overflows the coordinate type
     @test difference(Bool, 2, 1) === true
     @test difference(Bool, typemin(Int), typemax(Int)) === true
@@ -356,7 +369,7 @@ end
     # BigInt queries on an Int8 grid whose span does not fit in Int8
     fold = DataInterpolationsND.fold_extrapolation
     fold_value = DataInterpolationsND.fold_value
-    for mode in (ET.Periodic, ET.Reflective), x in big.((-1000, -301, 150, 300, 10^30))
+    for mode in (ET.Periodic, ET.Reflective), x in (big.((-1000, -301, 150, 300))..., big(10)^30)
         dim = LinearInterpolationDimension(Int8[-100, 0, 100]; extrapolation = mode)
         @test fold(dim, x) == fold_value(x, big(-100), big(100), mode == ET.Periodic)
     end
