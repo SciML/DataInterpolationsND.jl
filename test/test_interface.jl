@@ -18,6 +18,33 @@ Adapt.adapt_storage(::Type{CopyVectorAdapter}, values::Vector) = copy(values)
     @test adapted.interp_dims[1].t !== interp.interp_dims[1].t
 end
 
+# Stand-in for device arrays, whose elements cannot be read on the host
+struct HostUnreadable{T, N, A <: AbstractArray{T, N}} <: AbstractArray{T, N}
+    data::A
+end
+Base.size(x::HostUnreadable) = size(x.data)
+Base.getindex(::HostUnreadable, i::Int...) = error("device memory read on the host")
+
+struct DeviceAdaptor end
+Adapt.adapt_storage(::DeviceAdaptor, x::AbstractArray) = HostUnreadable(x)
+
+@testset "Adapting to device storage skips host validation" begin
+    t = [0.0, 0.5, 1.0]
+    for (dim, u, cache) in (
+            (LinearInterpolationDimension(t; extrapolation = ExtrapolationType.Reflective, t_eval = [1.5]), [1.0, 2.0, 3.0], DataInterpolationsND.EmptyCache()),
+            (ConstantInterpolationDimension(t; extrapolation = ExtrapolationType.Periodic, t_eval = [1.5]), [1.0, 2.0, 3.0], DataInterpolationsND.EmptyCache()),
+            (BSplineInterpolationDimension(t, 2; extrapolation = ExtrapolationType.Reflective, t_eval = [1.5]), [1.0, 2.0, 3.0, 4.0], DataInterpolationsND.EmptyCache()),
+            (BSplineInterpolationDimension(t, 2; t_eval = [0.5]), [1.0, 2.0, 3.0, 4.0], NURBSWeights([1.0, 2.0, 2.0, 1.0])),
+        )
+        adapted = Adapt.adapt(DeviceAdaptor(), NDInterpolation(u, dim; cache))
+        @test adapted.u isa HostUnreadable
+        @test adapted.interp_dims[1].t isa HostUnreadable
+        @test adapted.interp_dims[1].extrapolation == dim.extrapolation
+    end
+    # Host arrays are still validated
+    @test_throws AssertionError LinearInterpolationDimension(reverse(t))
+end
+
 # Interface tests to verify the package properly adheres to Julia's standard interfaces
 # and SciML's array/number interfaces. Uses BigFloat to test numeric type genericity.
 

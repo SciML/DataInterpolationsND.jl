@@ -1,12 +1,68 @@
 using DataInterpolationsND
-using DataInterpolationsND: get_n_basis_functions
+using DataInterpolationsND: ExtrapolationError, get_n_basis_functions
 using Adapt
-using CUDA
+using GPUArraysCore
 using KernelAbstractions
 using Random
 using Test
 
+const ET = ExtrapolationType
+
+# The array type of the backend to test with. `GPU_BACKEND` selects "CUDA", "AMDGPU" or
+# "JLArrays" (a CPU stand-in that runs the same device code paths); an explicitly
+# requested backend that is unknown, not installed or not functional is an error. By
+# default the first installed and functional GPU backend is used, and the tests are
+# skipped if there is none. Backends must be in the test environment; CUDA and JLArrays
+# are, AMDGPU can be added to run on AMD GPUs.
+const BACKENDS = (
+    (package = "CUDA", array_type = :CuArray, functional = :functional),
+    (package = "AMDGPU", array_type = :ROCArray, functional = :functional),
+    (package = "JLArrays", array_type = :JLArray, functional = nothing),
+)
+
+function load_array_type(backend; required)
+    if Base.find_package(backend.package) === nothing
+        required && error("GPU_BACKEND=$(backend.package) is not installed in the GPU test environment")
+        return nothing
+    end
+    mod = Base.require(Main, Symbol(backend.package))
+    if !(isnothing(backend.functional) || Base.invokelatest(getproperty(mod, backend.functional)))
+        required && error("GPU_BACKEND=$(backend.package) is not functional")
+        return nothing
+    end
+    return getproperty(mod, backend.array_type)
+end
+
+function select_array_type(requested)
+    if !isempty(requested)
+        index = findfirst(backend -> backend.package == requested, BACKENDS)
+        isnothing(index) && error(
+            "Unknown GPU_BACKEND=$requested, expected one of $(join(map(b -> b.package, BACKENDS), ", "))"
+        )
+        return load_array_type(BACKENDS[index]; required = true)
+    end
+    for backend in BACKENDS
+        backend.package == "JLArrays" && continue
+        array_type = load_array_type(backend; required = false)
+        isnothing(array_type) || return array_type
+    end
+    return nothing
+end
+
+const AT = select_array_type(get(ENV, "GPU_BACKEND", ""))
+
 evaluate(itp, derivative_orders, t...) = itp(t...; derivative_orders)
+
+# GPU back-ends contract multiply-add pairs into FMA instructions, which the CPU does not,
+# so the results can differ in the last bits. NaN (derivatives of constant interpolation
+# at grid points) must occur at the same positions.
+function matches_cpu(out_gpu, out_cpu)
+    out_gpu = Array(out_gpu)
+    isequal(isnan.(out_gpu), isnan.(out_cpu)) || return false
+    finite = .!isnan.(out_cpu)
+    return maximum(abs, out_gpu[finite] - out_cpu[finite]; init = 0.0) ≤
+        64 * eps(max(1.0, maximum(abs, out_cpu[finite]; init = 0.0)))
+end
 
 # Values plus partial derivatives of order 1, mixed order 2 (order 2 in 1D) and order 3
 const DERIVATIVE_ORDERS = (
@@ -15,11 +71,12 @@ const DERIVATIVE_ORDERS = (
     ((0, 0, 0), (0, 1, 0), (1, 0, 1), (1, 1, 1)),
 )
 
-if !CUDA.functional()
-    @info "CUDA is not functional, skipping the GPU tests"
+if AT === nothing
+    @info "No functional GPU backend, skipping the GPU tests"
     @test_skip false
 else
-    CUDA.allowscalar(false)
+    @info "Running the GPU tests with $AT"
+    GPUArraysCore.allowscalar(false)
 
     @testset "$(N_in)D cubic BSpline" for N_in in 1:3
         rng = Xoshiro(N_in)
@@ -36,14 +93,12 @@ else
             vcat(lo .+ (hi - lo) .* rand(rng, 1000), dim.t, hi + (hi - lo) / 10)
         end
 
-        itp_gpu = adapt(CuArray, itp)
-        ts_gpu = map(CuArray, ts)
+        itp_gpu = adapt(AT, itp)
+        ts_gpu = map(AT, ts)
         for derivative_orders in DERIVATIVE_ORDERS[N_in]
             out_gpu = evaluate.(Ref(itp_gpu), Ref(derivative_orders), ts_gpu...)
             out_cpu = evaluate.(Ref(itp), Ref(derivative_orders), ts...)
-            # The NVPTX back-end contracts multiply-add pairs into FMA instructions, which
-            # the CPU does not, so the results can differ in the last bits.
-            @test maximum(abs, Array(out_gpu) - out_cpu) ≤ 64 * eps(maximum(abs, out_cpu))
+            @test matches_cpu(out_gpu, out_cpu)
         end
     end
 
@@ -52,20 +107,20 @@ else
         knots = [0.0, 1.0]
         xs = [0.0, 0.25, 0.75]
         ys = [1.0, 0.5, 0.25]
-        knots_gpu = CuArray(knots)
+        knots_gpu = AT(knots)
         dims = (
             BSplineInterpolationDimension(
-                knots_gpu, 1; t_eval = CuArray(xs), max_derivative_order_eval = 1
+                knots_gpu, 1; t_eval = AT(xs), max_derivative_order_eval = 1
             ),
             BSplineInterpolationDimension(
-                knots_gpu, 1; t_eval = CuArray(ys), max_derivative_order_eval = 1
+                knots_gpu, 1; t_eval = AT(ys), max_derivative_order_eval = 1
             ),
         )
         coefficients = [f(x, y) for x in knots, y in knots]
         expected_grid = [f(x, y) for x in xs, y in ys]
         expected_points = f.(xs, ys)
 
-        scalar_itp = NDInterpolation(CuArray(coefficients), dims)
+        scalar_itp = NDInterpolation(AT(coefficients), dims)
         grid = similar(scalar_itp.u, size(expected_grid))
         points = similar(scalar_itp.u, size(expected_points))
         @test Array(eval_grid!(grid, scalar_itp)) == expected_grid
@@ -75,7 +130,7 @@ else
             ==(4.0), Array(eval_unstructured!(points, scalar_itp; derivative_orders = (1, 1)))
         )
 
-        vector_itp = NDInterpolation(CuArray(cat(coefficients, 2 .* coefficients .- 1; dims = 3)), dims)
+        vector_itp = NDInterpolation(AT(cat(coefficients, 2 .* coefficients .- 1; dims = 3)), dims)
         vector_grid = similar(vector_itp.u, length(xs), length(ys), 2)
         vector_points = similar(vector_itp.u, length(xs), 2)
         @test Array(eval_grid!(vector_grid, vector_itp)) ==
@@ -92,12 +147,146 @@ else
         t_eval = [0.0, 0.25, 0.75, 1.0]
         dim = BSplineInterpolationDimension([0.0, 1.0], 1; t_eval)
         itp = NDInterpolation([2.0, 6.0], dim; cache = NURBSWeights([1.0, 3.0]))
-        itp_gpu = adapt(CuArray, itp)
-        @test itp_gpu.cache.weights isa CuArray
+        itp_gpu = adapt(AT, itp)
+        @test itp_gpu.cache.weights isa AT
 
         out = similar(itp_gpu.u, length(t_eval))
         expected = @. (2.0 + 16.0 * t_eval) / (1.0 + 2.0 * t_eval)
         @test Array(eval_grid!(out, itp_gpu)) ≈ expected
         @test Array(eval_unstructured!(out, itp_gpu)) ≈ expected
+    end
+
+    @testset "Folded extrapolation" begin
+        # Points on both sides of the grids, several periods away, and inside
+        xs = [-2.35, -0.4, 0.3, 1.63, 3.33]
+        ys = [2.9, -0.65, 0.45, 1.2, -1.75]
+
+        @testset "Spline index and basis function precomputation ($modes)" for modes in (
+                (ET.Periodic, ET.Reflective), (ET.Reflective, ET.Periodic),
+            )
+            t = [0.0, 0.4, 1.1]
+            u = [sin(i) + cos(j) + 0.1i * j for i in 1:5, j in 1:4]
+            dims(array, xs, ys) = (
+                BSplineInterpolationDimension(
+                    array(t), 3; extrapolation = modes[1], t_eval = array(xs),
+                    max_derivative_order_eval = 2
+                ),
+                BSplineInterpolationDimension(
+                    array(t), 2; extrapolation = modes[2], t_eval = array(ys),
+                    max_derivative_order_eval = 2
+                ),
+            )
+            # Constructing the dimensions from device arrays runs the index and basis
+            # function kernels on the device
+            itp_cpu = NDInterpolation(u, dims(identity, xs, ys))
+            itp_gpu = NDInterpolation(AT(u), dims(AT, xs, ys))
+            @test Array(itp_gpu.interp_dims[1].idx_eval) == itp_cpu.interp_dims[1].idx_eval
+            @test matches_cpu(itp_gpu.interp_dims[2].basis_function_eval, itp_cpu.interp_dims[2].basis_function_eval)
+
+            vector_cpu = NDInterpolation(cat(u, 2u; dims = 3), itp_cpu.interp_dims)
+            vector_gpu = NDInterpolation(AT(cat(u, 2u; dims = 3)), itp_gpu.interp_dims)
+            for orders in ((0, 0), (1, 0), (0, 1), (2, 1))
+                @test matches_cpu(eval_grid(itp_gpu; derivative_orders = orders), eval_grid(itp_cpu; derivative_orders = orders))
+                @test matches_cpu(eval_unstructured(itp_gpu; derivative_orders = orders), eval_unstructured(itp_cpu; derivative_orders = orders))
+                @test matches_cpu(eval_grid(vector_gpu; derivative_orders = orders), eval_grid(vector_cpu; derivative_orders = orders))
+                @test matches_cpu(eval_unstructured(vector_gpu; derivative_orders = orders), eval_unstructured(vector_cpu; derivative_orders = orders))
+                # Scalar evaluation inside a kernel
+                out_gpu = evaluate.(Ref(adapt(AT, itp_cpu)), Ref(orders), AT(xs), AT(ys))
+                @test matches_cpu(out_gpu, evaluate.(Ref(itp_cpu), Ref(orders), xs, ys))
+            end
+        end
+
+        @testset "Reflected derivative sign" begin
+            t = [0.0, 0.2, 0.5, 0.7, 1.0]
+            u = [sin(3i) + cos(2j) for i in 1:5, j in 1:5]
+            # Mirrored copies of `x` across the right edge, and its periodic copy
+            x = [0.1, 0.35, 0.6]
+            mirrored = 2.0 .- x
+            dims(array, mode) = (
+                LinearInterpolationDimension(array(t); extrapolation = mode, t_eval = array(vcat(x, mirrored))),
+                LinearInterpolationDimension(array(t); t_eval = array(fill(0.45, 6))),
+            )
+            reflective = NDInterpolation(AT(u), dims(AT, ET.Reflective))
+            values = Array(eval_unstructured(reflective))
+            slopes = Array(eval_unstructured(reflective; derivative_orders = (1, 0)))
+            other_slopes = Array(eval_unstructured(reflective; derivative_orders = (0, 1)))
+            @test values[1:3] ≈ values[4:6]
+            @test slopes[1:3] ≈ -slopes[4:6]
+            @test other_slopes[1:3] ≈ other_slopes[4:6]
+            cpu = NDInterpolation(u, dims(identity, ET.Reflective))
+            @test matches_cpu(slopes, eval_unstructured(cpu; derivative_orders = (1, 0)))
+
+            # The same through a vector valued interpolation and through `eval_grid`
+            vector = NDInterpolation(AT(cat(u, -u; dims = 3)), dims(AT, ET.Reflective))
+            vector_slopes = Array(eval_grid(vector; derivative_orders = (1, 0)))
+            @test vector_slopes[1:3, :, 1] ≈ -vector_slopes[4:6, :, 1]
+            @test vector_slopes[:, :, 2] ≈ -vector_slopes[:, :, 1]
+            @test matches_cpu(
+                vector_slopes,
+                eval_grid(NDInterpolation(cat(u, -u; dims = 3), cpu.interp_dims); derivative_orders = (1, 0))
+            )
+        end
+
+        @testset "Periodic $Dimension" for Dimension in (
+                LinearInterpolationDimension, ConstantInterpolationDimension,
+            )
+            t = [0.0, 0.3, 0.7, 1.0]
+            u = [sin(i) + cos(j) for i in 1:4, j in 1:4]
+            dims(array, xs) = (
+                Dimension(array(t); extrapolation = ET.Periodic, t_eval = array(xs)),
+                Dimension(array(t); extrapolation = ET.Periodic, t_eval = array(ys)),
+            )
+            itp_gpu = NDInterpolation(AT(u), dims(AT, xs))
+            itp_cpu = NDInterpolation(u, dims(identity, xs))
+            @test Array(itp_gpu.interp_dims[1].idx_eval) == itp_cpu.interp_dims[1].idx_eval
+            for orders in ((0, 0), (1, 0), (1, 1))
+                @test matches_cpu(eval_grid(itp_gpu; derivative_orders = orders), eval_grid(itp_cpu; derivative_orders = orders))
+                @test matches_cpu(eval_unstructured(itp_gpu; derivative_orders = orders), eval_unstructured(itp_cpu; derivative_orders = orders))
+            end
+            # One period apart along the first axis
+            shifted = NDInterpolation(AT(u), dims(AT, xs .+ 1.0))
+            @test Array(eval_grid(shifted)) ≈ Array(eval_grid(itp_gpu))
+        end
+
+        @testset "Integer grids ($mode)" for mode in (ET.Linear, ET.Periodic, ET.Reflective)
+            # Integer folding must compile without 128-bit integers
+            for (t, xs) in (([0, 3, 7, 10], [-13, 0, 5, 52]), (Bool[false, true], [-3, 0, 1, 4]))
+                u = Float64.(1:length(t)) .^ 2
+                itp_cpu = NDInterpolation(u, LinearInterpolationDimension(t; extrapolation = mode, t_eval = xs))
+                itp_gpu = NDInterpolation(AT(u), LinearInterpolationDimension(AT(t); extrapolation = mode, t_eval = AT(xs)))
+                for orders in ((0,), (1,))
+                    @test Array(eval_grid(itp_gpu; derivative_orders = orders)) == eval_grid(itp_cpu; derivative_orders = orders)
+                    @test Array(eval_unstructured(itp_gpu; derivative_orders = orders)) == eval_unstructured(itp_cpu; derivative_orders = orders)
+                end
+                @test Array(evaluate.(Ref(adapt(AT, itp_cpu)), Ref((0,)), AT(xs))) == [itp_cpu(x) for x in xs]
+            end
+            # Integer knots in the basis function recursion, including queries far outside
+            t = [0, 3, 7, 10]
+            xs = [typemin(Int64), -13, 0, 5, 52, typemax(Int64)]
+            spline(array) = NDInterpolation(
+                array(Float64.(1:5)),
+                BSplineInterpolationDimension(array(t), 2; extrapolation = mode, t_eval = array(xs), max_derivative_order_eval = 1)
+            )
+            for orders in ((0,), (1,))
+                @test matches_cpu(eval_grid(spline(AT); derivative_orders = orders), eval_grid(spline(identity); derivative_orders = orders))
+            end
+            @test matches_cpu(evaluate.(Ref(adapt(AT, spline(identity))), Ref((0,)), AT(xs)), [spline(identity)(x) for x in xs])
+        end
+
+        @testset "None checks multi-point queries on the host" begin
+            t = [0.0, 0.5, 1.0]
+            dims(array, xs) = (
+                LinearInterpolationDimension(array(t); extrapolation = ET.None, t_eval = array(xs)),
+                LinearInterpolationDimension(array(t); t_eval = array(fill(0.5, length(xs)))),
+            )
+            u = AT([1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0])
+            inside = NDInterpolation(u, dims(AT, [0.0, 0.25, 1.0]))
+            @test Array(eval_unstructured(inside)) ≈ [2.0, 3.5, 8.0]
+            @test Array(eval_grid(inside; derivative_orders = (1, 0))) ≈ fill(6.0, 3, 3)
+            below = NDInterpolation(u, dims(AT, [0.25, -0.1]))
+            @test_throws ExtrapolationError(1, true) eval_unstructured(below)
+            above = NDInterpolation(u, dims(AT, [1.5, 0.25]))
+            @test_throws ExtrapolationError(1, false) eval_grid(above)
+        end
     end
 end
