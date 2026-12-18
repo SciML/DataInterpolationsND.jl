@@ -21,7 +21,7 @@ DataInterpolationsNDSymbolicsExt = ["SymbolicUtils", "Symbolics"]
 
 [compat]
 Adapt = "4.6"
-DataInterpolations = "9"
+DataInterpolations = "9, 10.1"
 EllipsisNotation = "1.9"
 ForwardDiff = "1.4"
 KernelAbstractions = "0.9.41, 0.10"
