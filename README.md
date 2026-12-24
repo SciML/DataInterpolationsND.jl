@@ -5,12 +5,12 @@
 
 [![codecov](https://codecov.io/gh/SciML/DataInterpolationsND.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/SciML/DataInterpolationsND.jl)
 [![CI](https://github.com/SciML/DataInterpolationsND.jl/actions/workflows/Tests.yml/badge.svg?branch=main)](https://github.com/SciML/DataInterpolationsND.jl/actions/workflows/Tests.yml)
-[![Build status](https://badge.buildkite.com/4c2c2a88154dffb521a9ca213f18486834e5edcfe329409bb2.svg)](https://buildkite.com/julialang/DataInterpolationsND-dot-jl)
 
 [![ColPrac: Contributor's Guide on Collaborative Practices for Community Packages](https://img.shields.io/badge/ColPrac-Contributor%27s%20Guide-blueviolet)](https://github.com/SciML/ColPrac)
 [![SciML Code Style](https://img.shields.io/static/v1?label=code%20style&message=SciML&color=9558b2&labelColor=389826)](https://github.com/SciML/SciMLStyle)
 
-DataInterpolationsND.jl is a library for interpolating arbitrarily high dimensional array data. The domain of this interpolation is a (hyper)rectangle. Support is included for efficient evaluation at multiple points in the domain through [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl).
+DataInterpolationsND.jl is a library for interpolating arbitrarily high dimensional array data. The domain of this interpolation is a (hyper)rectangle. Support is included for efficient evaluation at multiple points in the domain. CPU evaluation uses plain loops; load [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl) for GPU construction and batch evaluation.
+Loading KernelAbstractions also enables threading for large CPU batches into dense, non-aliasing output arrays.
 
 For one dimensional interpolation see also [DataInterpolations.jl](https://github.com/SciML/DataInterpolations.jl).
 

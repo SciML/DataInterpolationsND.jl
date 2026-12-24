@@ -82,6 +82,27 @@ end
     test_analytic(itp, f)
 end
 
+@testset "2D in-place grid allocations" begin
+    affine(x, y) = 1.0 + 2.0x - 3.0y
+    t = [0.0, 1.0]
+    u = [affine(x, y) for x in t, y in t]
+    allocation_budget = max(16_384, 2_048 * Threads.nthreads())
+    for n in (256, 512)
+        xs = range(0.125, 0.875; length = n)
+        ys = range(0.25, 0.75; length = n)
+        dims = (
+            LinearInterpolationDimension(t; t_eval = xs),
+            LinearInterpolationDimension(t; t_eval = ys),
+        )
+        itp = NDInterpolation(u, dims)
+        out = Matrix{Float64}(undef, n, n)
+
+        eval_grid!(out, itp)
+        @test out ≈ [affine(x, y) for x in xs, y in ys]
+        @test (@allocated eval_grid!(out, itp)) ≤ allocation_budget
+    end
+end
+
 @testset "BSpline Interpolation" begin
     test_globally_constant(
         BSplineInterpolationDimension, args1 = (2,), args2 = (3,),
