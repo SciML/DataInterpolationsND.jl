@@ -8,7 +8,7 @@ function _dim_summary(dim::AbstractInterpolationDimension)
     # scalar read it is not allowed to make — and never swallows an interrupt
     # while trying, as an unconditional `catch` would.
     endpoints = _host_readable(dim.t) ? " in [$(first(dim.t)), $(last(dim.t))]" : ""
-    return "$(nameof(typeof(dim))) with $n points" * endpoints
+    return "$(nameof(typeof(dim))) with $n point$(n == 1 ? "" : "s")" * endpoints
 end
 
 # Whether grid endpoints may be read from the host. The default is false:
@@ -22,9 +22,13 @@ _host_readable(::Array) = true
 _host_readable(t::SubArray) = _host_readable(parent(t)) && all(_index_readable, parentindices(t))
 _index_readable(::Any) = true
 _index_readable(idx::AbstractArray) = _host_readable(idx)
-# Any other wrapper (e.g. a reshaped array) is only as readable as its
-# parent; storage whose parent is itself (plain custom wrappers) is not.
-_host_readable(t::AbstractArray) = (p = parent(t); p === t ? false : _host_readable(p))
+# Any other wrapper is NOT assumed readable, even when its parent is a
+# plain CPU array: a wrapper can expose a host parent while forbidding
+# scalar reads itself (adapted storage does exactly this), and parent
+# readability proves nothing about the wrapper's own `getindex`. Such
+# storage (reshaped arrays included) reports the point count only.
+_host_readable(::AbstractArray) = false
+_host_readable(::Any) = false
 
 # `summary` on a view prints its (potentially huge) index list and ignores
 # the caller's `:limit`, so build the same short form from the size and the

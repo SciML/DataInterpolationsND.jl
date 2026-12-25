@@ -43,6 +43,24 @@ function Adapt.adapt_structure(
     return NoScalarVector{S}(collect(S, xs))
 end
 
+# Wrapper that forbids scalar reads but exposes its CPU parent: parent
+# readability must not be taken as proof the wrapper itself is readable.
+const RESTRICTED_GETINDEX_CALLS = Ref(0)
+struct RestrictedWrapper{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(w::RestrictedWrapper) = size(w.data)
+Base.parent(w::RestrictedWrapper) = w.data
+function Base.getindex(w::RestrictedWrapper, ::Int)
+    RESTRICTED_GETINDEX_CALLS[] += 1
+    return error("Scalar indexing is disallowed")
+end
+function Adapt.adapt_structure(
+        ::Type{RestrictedWrapper{T}}, xs::AbstractVector{S}
+    ) where {T, S}
+    return RestrictedWrapper{S}(collect(S, xs))
+end
+
 @testset "Pretty printing" begin
     @testset "1D linear interpolation" begin
         t = [0.0, 1.0, 2.0, 3.0]
@@ -123,7 +141,7 @@ end
         itp = NDInterpolation([9.9], dim)
         str = sprint(show, MIME("text/plain"), itp)
         @test occursin(
-            "LinearInterpolationDimension with 1 points in [1.5, 1.5]", str
+            "LinearInterpolationDimension with 1 point in [1.5, 1.5]", str
         )
         @test !occursin("9.9", str)
     end
@@ -188,6 +206,23 @@ end
             @test !occursin(forbidden, str_plain)
         end
 
+        # A wrapper that forbids scalar reads but exposes its CPU parent:
+        # parent readability proves nothing about the wrapper's own
+        # `getindex`, so display must not attempt a read here either.
+        for (dim, expected, forbidden) in dims
+            adapted = Adapt.adapt(RestrictedWrapper{Float64}, dim)
+            RESTRICTED_GETINDEX_CALLS[] = 0
+            str = sprint(show, adapted)
+            @test RESTRICTED_GETINDEX_CALLS[] == 0
+            @test occursin(expected, str)
+            @test !occursin(forbidden, str)
+            RESTRICTED_GETINDEX_CALLS[] = 0
+            str_plain = sprint(show, MIME("text/plain"), adapted)
+            @test RESTRICTED_GETINDEX_CALLS[] == 0
+            @test occursin(expected, str_plain)
+            @test !occursin(forbidden, str_plain)
+        end
+
         # A view is only as readable as its indices: this dimension sits
         # over a view whose parent is a CPU array but whose index vector
         # disallows scalar reads. Display must not attempt to read the
@@ -225,6 +260,15 @@ end
             "dim 1: LinearInterpolationDimension with 3 points", str
         )
         @test occursin("extrapolation: Linear", str)
+
+        restricted_itp = Adapt.adapt(RestrictedWrapper{Float64}, itp)
+        RESTRICTED_GETINDEX_CALLS[] = 0
+        str = sprint(show, MIME("text/plain"), restricted_itp)
+        @test RESTRICTED_GETINDEX_CALLS[] == 0
+        @test occursin(
+            "dim 1: LinearInterpolationDimension with 3 points", str
+        )
+        @test !occursin("[0.0, 2.0]", str)
     end
 
     @testset "Display respects :limit for large views" begin
