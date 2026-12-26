@@ -13,6 +13,9 @@ end
 
 # Whether grid endpoints may be read from the host. The default is false:
 # only storage whose reads are known to be plain host reads qualifies.
+# Ranges are trusted to compute their endpoints without storage reads;
+# a custom `AbstractRange` subtype whose `first`/`last` read restricted
+# storage would break that assumption.
 _host_readable(::AbstractRange) = true
 _host_readable(::Array) = true
 # A view is only as readable as its indices: reading an endpoint of a
@@ -27,7 +30,6 @@ _index_readable(idx::AbstractArray) = _host_readable(idx)
 # scalar reads itself (adapted storage does exactly this), and parent
 # readability proves nothing about the wrapper's own `getindex`. Such
 # storage (reshaped arrays included) reports the point count only.
-_host_readable(::AbstractArray) = false
 _host_readable(::Any) = false
 
 # `summary` on a view prints its (potentially huge) index list and ignores
@@ -37,7 +39,6 @@ _host_readable(::Any) = false
 # (`Base.dims2string` produces this size form but is not a public name,
 # so it is built here instead.)
 _compact_summary(x::AbstractArray) = string(_size_string(size(x)), " ", typeof(x))
-_compact_summary(x) = summary(x)
 
 # Short size form matching `summary`: "4-element" for a vector, "5×5"
 # for a matrix, "0-dimensional" for a 0-d array.

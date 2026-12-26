@@ -61,6 +61,15 @@ function Adapt.adapt_structure(
     return RestrictedWrapper{S}(collect(S, xs))
 end
 
+# Wrapper whose `parent` is not an `AbstractArray` at all: display must
+# fall back to the point count instead of throwing in the readability check.
+struct TupleParentVector <: AbstractVector{Float64}
+    data::Tuple{Float64, Float64, Float64}
+end
+Base.size(v::TupleParentVector) = (3,)
+Base.parent(v::TupleParentVector) = v.data
+Base.getindex(v::TupleParentVector, i::Int) = v.data[i]
+
 @testset "Pretty printing" begin
     @testset "1D linear interpolation" begin
         t = [0.0, 1.0, 2.0, 3.0]
@@ -269,6 +278,35 @@ end
             "dim 1: LinearInterpolationDimension with 3 points", str
         )
         @test !occursin("[0.0, 2.0]", str)
+
+        # A wrapper whose `parent` returns a non-`AbstractArray` (a Tuple)
+        # must display the point count only, not throw.
+        dim_tuple = LinearInterpolationDimension(
+            TupleParentVector((0.0, 1.0, 2.0)), Float64[], Int[],
+            DataInterpolationsND.ExtrapolationType.Linear; validate = false
+        )
+        str = sprint(show, dim_tuple)
+        @test occursin("LinearInterpolationDimension with 3 points", str)
+        @test !occursin("[0.0, 2.0]", str)
+        str_plain = sprint(show, MIME("text/plain"), dim_tuple)
+        @test occursin("LinearInterpolationDimension with 3 points", str_plain)
+        @test !occursin("[0.0, 2.0]", str_plain)
+
+        # A reshaped array is an unknown wrapper to the readability
+        # check, so it also reports the point count only. (Reshaping a
+        # plain `Array` returns the array itself, so reshape a view to
+        # get a genuine reshaped wrapper.)
+        t_reshaped = reshape(view([0.0 1.0 2.0; 9.0 9.0 9.0], 1:1, :), 3)
+        dim_reshaped = LinearInterpolationDimension(
+            t_reshaped, Float64[], Int[],
+            DataInterpolationsND.ExtrapolationType.Linear; validate = false
+        )
+        str = sprint(show, dim_reshaped)
+        @test occursin("LinearInterpolationDimension with 3 points", str)
+        @test !occursin("[0.0, 2.0]", str)
+        str_plain = sprint(show, MIME("text/plain"), dim_reshaped)
+        @test occursin("LinearInterpolationDimension with 3 points", str_plain)
+        @test !occursin("[0.0, 2.0]", str_plain)
     end
 
     @testset "Display respects :limit for large views" begin
