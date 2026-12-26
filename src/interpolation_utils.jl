@@ -1,5 +1,3 @@
-trivial_range(i::Integer) = i:i
-
 Base.length(itp_dim::AbstractInterpolationDimension) = length(itp_dim.t)
 
 function validate_derivative_orders(
