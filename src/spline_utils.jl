@@ -39,14 +39,14 @@ function cox_de_boor(
         if deriv
             T(
                 d * (
-                    safe_div(basis_function_values[k], tᵢ₊ₚ - tᵢ) -
-                        safe_div(basis_function_values[k + 1], tᵢ₊ₚ₊₁ - tᵢ₊₁)
+                    safe_div(basis_function_values[k], coordinate_difference(T, tᵢ₊ₚ, tᵢ)) -
+                        safe_div(basis_function_values[k + 1], coordinate_difference(T, tᵢ₊ₚ₊₁, tᵢ₊₁))
                 )
             )
         else
             T(
-                basis_function_values[k] * safe_div(t - tᵢ, tᵢ₊ₚ - tᵢ) +
-                    basis_function_values[k + 1] * safe_div(tᵢ₊ₚ₊₁ - t, tᵢ₊ₚ₊₁ - tᵢ₊₁)
+                basis_function_values[k] * safe_div(coordinate_difference(T, t, tᵢ), coordinate_difference(T, tᵢ₊ₚ, tᵢ)) +
+                    basis_function_values[k + 1] * safe_div(coordinate_difference(T, tᵢ₊ₚ₊₁, t), coordinate_difference(T, tᵢ₊ₚ₊₁, tᵢ₊₁))
             )
         end
     end
@@ -102,10 +102,10 @@ function get_basis_function_values(
     if outside && mode != ExtrapolationType.Extension
         if mode == ExtrapolationType.Constant
             derivative_order > 0 && return ntuple(_ -> _zero, degree_plus_1)
-            t_eval = boundary + zero(t)
+            t_eval = to_coordinate(boundary) + zero(t)
         else
             derivative_order > 1 && return ntuple(_ -> _zero, degree_plus_1)
-            edge = boundary + zero(t)
+            edge = to_coordinate(boundary) + zero(t)
             slope = _compute_basis_function_values(
                 basis_function_values, knots_all, edge, idx, degree, 1, degree_plus_2
             )
@@ -113,7 +113,8 @@ function get_basis_function_values(
             values = _compute_basis_function_values(
                 basis_function_values, knots_all, edge, idx, degree, 0, degree_plus_2
             )
-            return ntuple(i -> values[i] + (t - edge) * slope[i], degree_plus_1)
+            Δt = coordinate_difference(eltype(values), t, edge)
+            return ntuple(i -> values[i] + Δt * slope[i], degree_plus_1)
         end
     end
 
@@ -208,13 +209,15 @@ function set_basis_function_eval!(::CPUBackend, itp_dim)
 end
 
 function set_basis_function_eval_point!(itp_dim, i, derivative_order_plus_1)
+    # The sign change of derivatives on mirrored copies is applied in `evaluate_point!`
+    t_folded, _ = fold_extrapolation(itp_dim, itp_dim.t_eval[i])
     return itp_dim.basis_function_eval[
         i,
         :,
         derivative_order_plus_1,
     ] .= get_basis_function_values(
         itp_dim,
-        itp_dim.t_eval[i],
+        t_folded,
         itp_dim.idx_eval[i],
         derivative_order_plus_1 - 1,
         nothing,
