@@ -86,6 +86,11 @@ function eval_grid!(
     return out
 end
 
+# Device kernels call this with the interpolation passed as-is. Do not constify
+# it there: adapting this wrapper rebuilds it through validating constructors.
+# B-spline size validation builds an error string, and mixed degrees also
+# require runtime tuple element-type computation; neither operation is
+# supported in CUDA device code.
 function evaluate_point!(out, A, derivative_orders, ::Val{eval_grid}, k) where {eval_grid}
     N_in = length(A.interp_dims)
     N_out = ndims(A.u) - N_in
@@ -104,7 +109,7 @@ function evaluate_point!(out, A, derivative_orders, ::Val{eval_grid}, k) where {
 
     return if iszero(N_out)
         out[k...] = _interpolate!(
-            make_out(A, t_eval), A, t_eval, idx_eval, derivative_orders, multi_point_index
+            batch_seed(A, t_eval, eltype(out), derivative_orders), A, t_eval, idx_eval, derivative_orders, multi_point_index
         )
     else
         _interpolate!(
@@ -122,4 +127,10 @@ function evaluate_batch!(
         evaluate_point!(out, interp, derivative_orders, mode, Tuple(index))
     end
     return out
+end
+
+@inline batch_seed(A, t, T, orders) = make_out(A, t)
+@inline function batch_seed(A::NDInterpolation{N, 0, ID}, t, ::Type{T}, orders) where {N, ID <: BSplineInterpolationDimension, T}
+    seed = make_out(A, t)
+    return any(>(0), orders) && isconcretetype(T) ? zero(promote_type(typeof(seed), T)) : seed
 end
