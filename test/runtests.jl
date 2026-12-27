@@ -8,6 +8,7 @@ run_tests(;
         @safetestset "Derivatives" include("test_derivatives.jl")
         @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")
         @safetestset "Interface" include("test_interface.jl")
+        @safetestset "Adapt inference" include("test_adapt_inference.jl")
         @safetestset "Show" include("test_show.jl")
     end,
     groups = Dict(

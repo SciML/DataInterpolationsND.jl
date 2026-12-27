@@ -176,21 +176,32 @@ struct BSplineInterpolationDimension{
         validate && validate_t(t)
         return new{
             typeof(t), typeof(t_eval), typeof(idx_eval),
-            typeof(basis_function_eval), typeof(multiplicities), Int(degree),
+            typeof(basis_function_eval), typeof(multiplicities), _degree_type_parameter(degree),
         }(
-            t, knots_all, t_eval, idx_eval, degree, max_derivative_order_eval,
+            t, knots_all, t_eval, idx_eval, _degree_value(degree), max_derivative_order_eval,
             basis_function_eval, multiplicities, extrapolation
         )
     end
 end
 
-function adapt_structure(to, interp_dim::BSplineInterpolationDimension)
+# `degree` may be passed to the inner constructor as `Val(D)`, which makes the type parameter `D`
+# a compile-time constant (otherwise it is computed from a runtime value and is not inferrable).
+_degree_type_parameter(degree) = Int(degree)
+_degree_type_parameter(::Val{D}) where {D} = Int(D)
+_degree_value(degree) = degree
+_degree_value(::Val{D}) where {D} = Int(D)
+
+# Keep the type parameter `D` (the degree) in the inferred result, so that adapting a
+# dimension (and an `NDInterpolation` holding it) infers a concrete type.
+function adapt_structure(
+        to, interp_dim::BSplineInterpolationDimension{<:Any, <:Any, <:Any, <:Any, <:Any, D}
+    ) where {D}
     return BSplineInterpolationDimension(
         adapt_structure(to, interp_dim.t),
         adapt_structure(to, interp_dim.knots_all),
         adapt_structure(to, interp_dim.t_eval),
         adapt_structure(to, interp_dim.idx_eval),
-        adapt_structure(to, interp_dim.degree),
+        Val(D),
         adapt_structure(to, interp_dim.max_derivative_order_eval),
         adapt_structure(to, interp_dim.basis_function_eval),
         adapt_structure(to, interp_dim.multiplicities),
