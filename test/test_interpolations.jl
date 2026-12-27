@@ -189,3 +189,11 @@ allocations(itp, derivative_orders, t) = @allocated evaluate(itp, derivative_ord
         end
     end
 end
+
+@testset "BSpline knot vector expansion" begin
+    t = collect(0.0:0.5:3.0)
+    for multiplicities in (ones(Int, 7), [4, 1, 2, 3, 1, 1, 4], [1, 4, 4, 1, 4, 1, 2])
+        dim = BSplineInterpolationDimension(t, 3; multiplicities)
+        @test dim.knots_all == reduce(vcat, fill.(t, multiplicities))
+    end
+end
