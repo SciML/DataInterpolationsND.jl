@@ -214,6 +214,51 @@ end
     end
 end
 
+@testset "Batch output type promotion" begin
+    @testset "$evaluate" for evaluate in (eval_grid, eval_unstructured)
+        @testset "Linear with Float32 coordinates" begin
+            dim = LinearInterpolationDimension(Float32[0, 2]; t_eval = Float32[1])
+            scalar_itp = NDInterpolation([0, 1], dim)
+            vector_itp = NDInterpolation([0 1; 1 2], dim)
+            scalar_result = @inferred evaluate(scalar_itp)
+            @test scalar_result isa Vector{Float32}
+            @test scalar_result == Float32[0.5]
+            result = @inferred evaluate(vector_itp)
+            @test result isa Matrix{Float32}
+            @test result == Float32[0.5 1.5]
+        end
+
+        @testset "Linear with integer coordinates" begin
+            dim = LinearInterpolationDimension([0, 4]; t_eval = [1])
+            itp = NDInterpolation([0, 2], dim)
+            @test evaluate(itp) == [0.5]
+            @test evaluate(itp; derivative_orders = (1,)) == [0.5]
+        end
+
+        @testset "B-spline with integer coordinates" begin
+            dim = BSplineInterpolationDimension([0, 4], 1; t_eval = [1])
+            itp = NDInterpolation([0, 2], dim)
+            @test evaluate(itp) == [0.5]
+        end
+
+        @testset "NURBS with wider weights" begin
+            dim = BSplineInterpolationDimension(Float32[0, 2], 1; t_eval = Float32[1])
+            itp = NDInterpolation([0 1; 2 3], dim; cache = NURBSWeights([1.0, 3.0]))
+            result = @inferred evaluate(itp)
+            @test result isa Matrix{Float64}
+            @test result == [1.5 2.5]
+        end
+
+        @testset "Constant interpolation" begin
+            dim = ConstantInterpolationDimension([0, 2]; t_eval = Float32[1])
+            itp = NDInterpolation([1, 2], dim)
+            result = @inferred evaluate(itp)
+            @test result isa Vector{Int}
+            @test result == [1]
+        end
+    end
+end
+
 @testset "eval_unstructured Multi-Dimensional BSpline" begin
     # Test eval_unstructured for multi-dimensional BSpline interpolation
     # This is a regression test for proper multi_point_index handling

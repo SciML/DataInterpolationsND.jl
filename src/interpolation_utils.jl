@@ -78,20 +78,30 @@ function make_zero!!(v::T) where {T <: AbstractArray}
     return v
 end
 
+output_type(interp::NDInterpolation, ::Type{T}) where {T} =
+    promote_type(eltype(interp.u), T)
+
+function output_type(
+        interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}, ::Type{T_query}
+    ) where {N_in, N_out, T_query}
+    T = promote_type(eltype(interp.u), map(dim -> eltype(dim.t), interp.interp_dims)..., T_query)
+    # Linear weights divide by the knot spacing even when all inputs are integers.
+    return T <: Integer ? typeof(inv(one(T))) : T
+end
+
 function make_out(
         interp::NDInterpolation{N_in, 0},
         t::NTuple{N_in, >:Number}
     ) where {N_in}
-    return zero(promote_type(eltype(interp.u), map(typeof, t)...))
+    return zero(output_type(interp, promote_type(map(typeof, t)...)))
 end
 
 function make_out(
         interp::NDInterpolation{N_in},
         t::NTuple{N_in, >:Number}
     ) where {N_in}
-    return similar(
-        interp.u, promote_type(eltype(interp.u), map(eltype, t)...), get_output_size(interp)
-    )
+    T = output_type(interp, promote_type(map(eltype, t)...))
+    return similar(interp.u, T, get_output_size(interp))
 end
 
 get_left(::AbstractInterpolationDimension) = false
