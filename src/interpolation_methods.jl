@@ -128,8 +128,7 @@ end
             )
             T0 = promote_type(
                 derivative_control_type(A, idx, degrees),
-                map(eltype, weights)...,
-                map(dim -> knot_value_type(dim.knots_all), interp_dims)...
+                map(eltype, weights)...
             )
             return zero(promote_type(typeof(out), T0))
         end
@@ -177,22 +176,25 @@ end
         weights
     ) where {N_in, N_out}
     # The type the control points are converted to before differencing
-    T0 = promote_type(
+    result_type = promote_type(
         derivative_control_type(A, idx, degrees),
-        map(eltype, weights)...,
+        map(eltype, weights)...
+    )
+    T0 = promote_type(
+        result_type,
         map(dim -> knot_value_type(dim.knots_all), A.interp_dims)...
     )
     seed_type = iszero(N_out) ? typeof(out) : eltype(out)
     T0 = promote_type(T0, isconcretetype(seed_type) ? seed_type : Union{})
     T = derivative_work_type(T0)
     if any(map((order, weight) -> !iszero(order) && all(iszero, weight), derivative_orders, weights))
-        return iszero(N_out) ? zero(promote_type(typeof(out), T0)) : out
+        return iszero(N_out) ? zero(promote_type(typeof(out), result_type)) : out
     end
     # Use a scalar accumulator for each output component. In particular, do not
     # round each local contribution back to Float16 or allocate an output array
     # inside a device kernel.
     if iszero(N_out)
-        return convert(promote_type(typeof(out), T0), derivative_component(A, idx, derivative_orders, degrees, weights, (), T))
+        return convert(promote_type(typeof(out), result_type), derivative_component(A, idx, derivative_orders, degrees, weights, (), T))
     end
     for J in CartesianIndices(out)
         out[J] = derivative_component(A, idx, derivative_orders, degrees, weights, Tuple(J), T)

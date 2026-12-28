@@ -26,6 +26,22 @@ using Random
     end
 end
 
+@testset "Abstract BigFloat knots with machine precision results" begin
+    for K in (Real, Number), Q in (Float32, Float64)
+        h = big(1) + big(2)^-80
+        d = BSplineInterpolationDimension(
+            K[big(0), h], 1; t_eval = Q[0.5], max_derivative_order_eval = 2
+        )
+        a = NDInterpolation([0.0, 1.0], d)
+        for order in (1, 2)
+            expected = order == 1 ? 1.0 : 0.0
+            @test a(Q(0.5); derivative_orders = (order,)) === expected
+            @test only(eval_grid(a; derivative_orders = (order,))) === expected
+            @test only(eval_unstructured(a; derivative_orders = (order,))) === expected
+        end
+    end
+end
+
 function test_deriv_10(itp, t)
     return @test itp(t; derivative_orders = (1, 0)) ≈
         ForwardDiff.derivative(t₁ -> itp(t₁, t[2]), t[1])
