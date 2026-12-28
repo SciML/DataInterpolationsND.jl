@@ -9,6 +9,7 @@ run_tests(;
         @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")
         @safetestset "Device integration (KA CPU)" include("test_device_cpu.jl")
         @safetestset "Interface" include("test_interface.jl")
+        @safetestset "Show" include("test_show.jl")
     end,
     groups = Dict(
         "Extensions" => joinpath(@__DIR__, "Extensions", "test_symbolics_ext.jl"),
