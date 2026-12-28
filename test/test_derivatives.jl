@@ -2,6 +2,30 @@ using DataInterpolationsND
 using ForwardDiff
 using Random
 
+@testset "Abstract B-spline knot storage" begin
+    for K in (Real, Number), T in (Float64, BigFloat)
+        h = T === BigFloat ? one(T) + T(2)^-80 : one(T)
+        q = T(0.5)
+        dim = BSplineInterpolationDimension(
+            K[zero(T), h], 1; t_eval = [q], max_derivative_order_eval = 2
+        )
+        for data in (T[0, 1], reshape(T[0, 1], 2, 1))
+            a = NDInterpolation(data, dim)
+            for order in (1, 2)
+                expected = order == 1 ? inv(h) : zero(T)
+                for value in (
+                        only(a(q; derivative_orders = (order,))),
+                        only(eval_grid(a; derivative_orders = (order,))),
+                        only(eval_unstructured(a; derivative_orders = (order,))),
+                    )
+                    @test value isa T
+                    @test value ≈ expected rtol = 4eps(T) atol = zero(T)
+                end
+            end
+        end
+    end
+end
+
 function test_deriv_10(itp, t)
     return @test itp(t; derivative_orders = (1, 0)) ≈
         ForwardDiff.derivative(t₁ -> itp(t₁, t[2]), t[1])

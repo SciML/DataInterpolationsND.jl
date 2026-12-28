@@ -129,7 +129,7 @@ end
             T0 = promote_type(
                 derivative_control_type(A, idx, degrees),
                 map(eltype, weights)...,
-                map(dim -> eltype(dim.knots_all), interp_dims)...
+                map(dim -> knot_value_type(dim.knots_all), interp_dims)...
             )
             return zero(promote_type(typeof(out), T0))
         end
@@ -180,7 +180,7 @@ end
     T0 = promote_type(
         derivative_control_type(A, idx, degrees),
         map(eltype, weights)...,
-        map(dim -> eltype(dim.knots_all), A.interp_dims)...
+        map(dim -> knot_value_type(dim.knots_all), A.interp_dims)...
     )
     seed_type = iszero(N_out) ? typeof(out) : eltype(out)
     T0 = promote_type(T0, isconcretetype(seed_type) ? seed_type : Union{})
@@ -542,7 +542,7 @@ end
         quote
             if orders[$d] > 0
                 knots = A.interp_dims[$d].knots_all
-                K = derivative_work_type(eltype(knots))
+                K = derivative_work_type(knot_value_type(knots))
                 dt = K(knots[cp[$d] + $p]) - K(knots[cp[$d]])
                 raw *= iszero(dt) ? zero(T) : T($p) / dt
             end
@@ -604,7 +604,7 @@ end
 # Construct only the row needed by this differencing pass.
 @noinline function derivative_scale_row(dim, idx, r, ::Type{T}) where {T}
     p = get_degree(dim)
-    K = derivative_work_type(eltype(dim.knots_all))
+    K = derivative_work_type(knot_value_type(dim.knots_all))
     return ntuple(Val(p + 1)) do j
         if j <= r
             zero(T)

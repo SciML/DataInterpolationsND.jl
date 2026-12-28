@@ -24,6 +24,13 @@ end
 
 safe_div(a, b) = iszero(b) ? zero(promote_type(typeof(a), typeof(b))) : a / b
 
+# Abstract storage can contain arbitrary precision knots. Preserve their actual
+# arithmetic type while keeping concretely typed arrays on the inference fast path.
+function knot_value_type(knots)
+    isconcretetype(eltype(knots)) && return eltype(knots)
+    return mapreduce(typeof, promote_type, knots)
+end
+
 function cox_de_boor(
         basis_function_values, knots_all, t, idx, degree, d, k, deriv
     )
@@ -32,7 +39,7 @@ function cox_de_boor(
         zero(T)
     else
         i = idx + k - degree - 1
-        K = derivative_work_type(eltype(knots_all))
+        K = derivative_work_type(knot_value_type(knots_all))
         tᵢ = K(knots_all[i])
         tᵢ₊₁ = K(knots_all[i + 1])
         tᵢ₊ₚ = K(knots_all[i + d])
