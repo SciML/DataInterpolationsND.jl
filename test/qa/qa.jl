@@ -22,6 +22,8 @@ run_qa(
                 # DataInterpolationsND's own internal helpers, reached from its own
                 # extension modules.
                 :get_output_size, :search_value,
+                # Private derivative rescaling shared with the ForwardDiff extension.
+                :half_delta, :unhalf_delta,
                 :execution_backend, :evaluate_batch!, :expand_knot_vector!,
                 :set_eval_idx!, :set_basis_function_eval!,
                 # Use Julia's array alias analysis before scheduling concurrent writes.

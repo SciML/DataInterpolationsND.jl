@@ -476,15 +476,103 @@ end
     @test a(ntuple(_ -> 0.5, n); derivative_orders = ntuple(_ -> 1, n)) === -65280.0
 end
 
-function capped_derivative(a, x, orders, limit)
+function capped_derivative(a, x, orders, limit, ::Type{T} = Float64) where {T}
     idx = DataInterpolationsND.get_idx(a.interp_dims, x)
     weights = DataInterpolationsND.get_spline_weights_all(a, x, idx, orders, nothing)
     sizes = map(d -> DataInterpolationsND.get_degree(d) + 1, a.interp_dims)
     return DataInterpolationsND.block_derivative(
-        a, idx, orders, weights, (), Float64, Val(sizes), limit
+        a, idx, orders, weights, (), T, Val(sizes), limit
     )
 end
-capped_allocations(a, x, orders, limit) = @allocated capped_derivative(a, x, orders, limit)
+
+function capped_allocations(a, x, orders, limit, ::Type{T} = Float64) where {T}
+    return @allocated capped_derivative(a, x, orders, limit, T)
+end
+
+@testset "Float32 differences without wider arithmetic" begin
+    for (degrees, orders, spans) in (
+            ((1,), (1,), (1.0f38,)),
+            ((2,), (2,), (1.0f19,)),
+            ((1, 1), (1, 1), (1.0f19, 1.0f19)),
+            ((2, 1), (2, 1), (1.0f13, 1.0f13)),
+            ((3, 3, 3), (1, 1, 1), (1.0f13, 1.0f13, 1.0f13)),
+        )
+        q = spans ./ 4
+        dims = map(degrees, spans, q) do p, h, x
+            BSplineInterpolationDimension(
+                Float32[0, h], p; t_eval = [x], max_derivative_order_eval = p
+            )
+        end
+        u = [
+            3.0f38 * (-1)^sum(Tuple(I) .- 1)
+                for I in CartesianIndices(degrees .+ 1)
+        ]
+        # Alternating Bernstein coefficients represent a product of (1 - 2x/h)^p.
+        expected = BigFloat(u[begin]) * prod(eachindex(degrees)) do d
+            p, r = degrees[d], orders[d]
+            h, x = BigFloat(spans[d]), BigFloat(q[d])
+            prod(BigFloat(p - j) for j in 0:(r - 1)) * (-2 / h)^r * (1 - 2x / h)^(p - r)
+        end
+        for data in (u, reshape(u, size(u)..., 1))
+            a = NDInterpolation(data, dims)
+            for value in (
+                    only(a(q; derivative_orders = orders)),
+                    only(eval_grid(a; derivative_orders = orders)),
+                    only(eval_unstructured(a; derivative_orders = orders)),
+                )
+                @test value isa Float32
+                @test isfinite(value)
+                @test value ≈ expected rtol = 16eps(Float32)
+            end
+        end
+        a = NDInterpolation(u, dims)
+        # Force the tiled and wide-halo paths with the same single precision workspace.
+        for cap in (Val(64), Val(8))
+            value = capped_derivative(a, q, orders, cap, Float32)
+            @test value isa Float32
+            @test isfinite(value)
+            @test value ≈ expected rtol = 16eps(Float32)
+            @test capped_allocations(a, q, orders, cap, Float32) == 0
+        end
+    end
+    # The review's query is intentionally independent of the enormous knot span.
+    dim = BSplineInterpolationDimension(
+        Float32[0, 1.0e38], 1; t_eval = [0.5f0], max_derivative_order_eval = 1
+    )
+    a = NDInterpolation(Float32[3.0e38, -3.0e38], dim)
+    expected = (BigFloat(a.u[2]) - BigFloat(a.u[1])) / BigFloat(dim.t[2])
+    for value in (
+            a(0.5f0; derivative_orders = (1,)),
+            only(eval_grid(a; derivative_orders = (1,))),
+            only(eval_unstructured(a; derivative_orders = (1,))),
+        )
+        @test isfinite(value)
+        @test value ≈ expected rtol = 4eps(Float32)
+    end
+    # Scaling follows the same arithmetic for dual values and their tangents.
+    dual = NDInterpolation(ForwardDiff.Dual.(a.u, a.u), dim)
+    value = dual(0.5f0; derivative_orders = (1,))
+    @test ForwardDiff.value(value) ≈ expected rtol = 4eps(Float32)
+    @test only(ForwardDiff.partials(value)) ≈ expected rtol = 4eps(Float32)
+    value = a(ForwardDiff.Dual(0.5f0, 1.0f0); derivative_orders = (1,))
+    @test ForwardDiff.value(value) ≈ expected rtol = 4eps(Float32)
+    @test iszero(only(ForwardDiff.partials(value)))
+
+    # Halving can round a subnormal input. Bound the loss in minimum subnormal units.
+    tiny = nextfloat(0.0f0)
+    dim = BSplineInterpolationDimension(Float32[0, 1], 1; t_eval = [0.5f0], max_derivative_order_eval = 1)
+    for u in (Float32[0, tiny], Float32[tiny, 2tiny], Float32[-tiny, tiny])
+        a = NDInterpolation(u, dim)
+        expected = BigFloat(u[2]) - BigFloat(u[1])
+        for value in (
+                a(0.5f0; derivative_orders = (1,)),
+                only(eval_grid(a; derivative_orders = (1,))),
+                only(eval_unstructured(a; derivative_orders = (1,))),
+            )
+            @test abs(value - expected) <= 2BigFloat(tiny)
+        end
+    end
+end
 
 @testset "Random controls across tile boundaries and wide halos" begin
     rng = Xoshiro(73)

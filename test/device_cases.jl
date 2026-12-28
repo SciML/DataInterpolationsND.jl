@@ -63,6 +63,35 @@ function device_cases(to)
             end
         end
     end
+    @testset "Large Float32 derivative batches" begin
+        for (degrees, orders, h) in (
+                ((1,), (1,), 1.0f38),
+                ((2,), (2,), 1.0f19),
+                ((1, 1), (1, 1), 1.0f19),
+            )
+            dims = map(degrees) do p
+                BSplineInterpolationDimension(
+                    to(Float32[0, h]), p; t_eval = to(Float32[0.5]),
+                    max_derivative_order_eval = p
+                )
+            end
+            data = [3.0f38 * (-1)^sum(Tuple(I) .- 1) for I in CartesianIndices(degrees .+ 1)]
+            expected = Float32(
+                BigFloat(data[begin]) * prod(
+                    factorial(big(p)) * (-2 / BigFloat(h))^p for p in degrees
+                )
+            )
+            for u in (data, reshape(data, size(data)..., 1))
+                a = NDInterpolation(to(u), dims)
+                for result in (eval_grid(a; derivative_orders = orders), eval_unstructured(a; derivative_orders = orders))
+                    value = only(Array(result))
+                    @test value isa Float32
+                    @test isfinite(value)
+                    @test value ≈ expected rtol = 4eps(Float32)
+                end
+            end
+        end
+    end
     @testset "Tiled mixed derivatives" begin
         dims = ntuple(
             _ -> BSplineInterpolationDimension(

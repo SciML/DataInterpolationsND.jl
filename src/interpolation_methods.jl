@@ -304,7 +304,8 @@ end
         for i in length(block):-1:1
             j = mod(div(i - 1, step), sizes[d]) + 1
             if j > r
-                workspace_set!(block, (workspace_get(block, i) - workspace_get(block, i - step)) * scales[j], i)
+                delta = workspace_delta(workspace_get(block, i), workspace_get(block, i - step))
+                workspace_set!(block, scaled_delta(delta, scales[j], T), i)
             end
         end
     end
@@ -318,7 +319,7 @@ end
             cp = ntuple(k -> idx[k] - sizes[k] + I[k], Val(N))
             prev = ntuple(k -> cp[k] - Int(k == d), Val(N))
             delta = control_delta(A.u[cp..., out_index...], A.u[prev..., out_index...], T)
-            workspace_set!(block, raw ? delta : delta * scales[I[d]], LinearIndices(sizes)[I])
+            workspace_set!(block, raw ? delta : scaled_delta(delta, scales[I[d]], T), LinearIndices(sizes)[I])
         else
             workspace_set!(block, zero(T), LinearIndices(sizes)[I])
         end
@@ -329,7 +330,7 @@ end
     step = prod(sizes[1:(d - 1)])
     for i in length(block):-1:1
         if mod(div(i - 1, step), sizes[d]) > 0
-            workspace_set!(block, workspace_get(block, i) - workspace_get(block, i - step), i)
+            workspace_set!(block, workspace_delta(workspace_get(block, i), workspace_get(block, i - step)), i)
         end
     end
     return
@@ -341,7 +342,7 @@ end
     for i in 1:length(block)
         j = mod(div(i - 1, step), sizes[d]) + 1
         if j > 1
-            workspace_set!(block, workspace_get(block, i) * scales[j], i)
+            workspace_set!(block, scaled_delta(workspace_get(block, i), scales[j], T), i)
         end
     end
     return
@@ -399,7 +400,7 @@ end
         )
     end
     for d in 1:N
-        push!(phases, :(orders[$d] > 0 && tile_scale_axis!(block, first_scales[$d], shape, first[$d], Val($d))))
+        push!(phases, :(orders[$d] > 0 && tile_scale_axis!(block, first_scales[$d], shape, first[$d], R, Val($d))))
     end
     for d in 1:N
         push!(phases, :(tile_higher_axis!(block, A.interp_dims[$d], idx[$d], orders[$d], shape, first[$d], T, Val($d))))
@@ -423,7 +424,7 @@ end
 end
 
 struct RawDifferenceOp end
-struct ScaleAxisOp{S}
+struct ScaleAxisOp{S, R}
     scales::S
     first::Int
 end
@@ -433,11 +434,11 @@ struct HigherDifferenceOp{S}
 end
 
 @inline (::RawDifferenceOp)(block, i, prev, j) =
-    workspace_set!(block, workspace_get(block, i) - workspace_get(block, prev), i)
-@inline (op::ScaleAxisOp)(block, i, prev, j) =
-    workspace_set!(block, workspace_get(block, i) * op.scales[op.first + j - 1], i)
+    workspace_set!(block, workspace_delta(workspace_get(block, i), workspace_get(block, prev)), i)
+@inline (op::ScaleAxisOp{S, R})(block, i, prev, j) where {S, R} =
+    workspace_set!(block, scaled_delta(workspace_get(block, i), op.scales[op.first + j - 1], R), i)
 @inline (op::HigherDifferenceOp)(block, i, prev, j) =
-    workspace_set!(block, (workspace_get(block, i) - workspace_get(block, prev)) * op.scales[op.first + j - 1], i)
+    workspace_set!(block, scaled_delta(workspace_delta(workspace_get(block, i), workspace_get(block, prev)), op.scales[op.first + j - 1], typeof(workspace_get(block, i))), i)
 
 # Runtime axis and one non-inlined body per operation type keep compilation
 # independent of the axis position. Descending rows preserve each prior level.
@@ -476,8 +477,8 @@ end
     return axis_pass!(RawDifferenceOp(), block, shape, d, 2)
 end
 
-@inline function tile_scale_axis!(block, scales, shape, first, ::Val{d}) where {d}
-    return axis_pass!(ScaleAxisOp(scales, first), block, shape, d, 2)
+@inline function tile_scale_axis!(block, scales, shape, first, ::Type{R}, ::Val{d}) where {R, d}
+    return axis_pass!(ScaleAxisOp{typeof(scales), R}(scales, first), block, shape, d, 2)
 end
 
 @inline function tile_higher_axis!(block, dim, idx, order, shape, first, ::Type{T}, ::Val{d}) where {T, d}
@@ -525,7 +526,8 @@ end
     for r in 2:order
         scales = derivative_scale_row(A.interp_dims[d], idx[d], r, T)
         for j in order:-1:r
-            workspace_set!(line, (workspace_get(line, j) - workspace_get(line, j - 1)) * scales[cp[d] - idx[d] + sizes[d] - order + j], j)
+            delta = workspace_delta(workspace_get(line, j), workspace_get(line, j - 1))
+            workspace_set!(line, scaled_delta(delta, scales[cp[d] - idx[d] + sizes[d] - order + j], T), j)
         end
     end
     return workspace_get(line, order)
@@ -547,7 +549,8 @@ end
                 knots = A.interp_dims[$d].knots_all
                 K = derivative_work_type(knot_value_type(knots))
                 dt = K(knots[cp[$d] + $p]) - K(knots[cp[$d]])
-                raw *= iszero(dt) ? zero(T) : T($p) / dt
+                scale = iszero(dt) ? zero(T) : T($p) / dt
+                raw = scaled_delta(raw, scale, raw_workspace_type(A, T))
             end
         end
     end
@@ -600,9 +603,22 @@ end
     return nothing
 end
 
-@inline control_delta(a, b, ::Type{T}) where {T} = T(a) - T(b)
+# Halving before every Float32 difference avoids overflow without Float64
+# arithmetic. Restore the factor only after knot scaling, including for mixed
+# differences, so their cancellation still happens before any knot scales.
+# Subnormal inputs may lose their lowest bit before knot scaling.
+@inline half_delta(a) = a
+@inline half_delta(a::Float32) = 0.5f0 * a
+@inline half_delta(a::ComplexF32) = 0.5f0 * a
+@inline unhalf_delta(a, ::Type) = a
+@inline unhalf_delta(a, ::Type{Float32}) = a + a
+@inline unhalf_delta(a, ::Type{ComplexF32}) = a + a
+@inline workspace_delta(a, b) = half_delta(a) - half_delta(b)
+@inline scaled_delta(a, scale, ::Type{T}) where {T} = unhalf_delta(a * scale, T)
+
+@inline control_delta(a, b, ::Type{T}) where {T} = workspace_delta(T(a), T(b))
 @inline control_delta(a::Integer, b::Integer, ::Type{T}) where {T} =
-    T(widen(signed(typeof(a)))(a) - widen(signed(typeof(b)))(b))
+    half_delta(T(widen(signed(typeof(a)))(a) - widen(signed(typeof(b)))(b)))
 
 # Construct only the row needed by this differencing pass.
 @noinline function derivative_scale_row(dim, idx, r, ::Type{T}) where {T}
