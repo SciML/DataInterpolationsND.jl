@@ -42,6 +42,29 @@ end
     end
 end
 
+@testset "Abstract knots in streamed derivatives" begin
+    for K in (Real, Number), T in (Float64, BigFloat)
+        h = T === BigFloat ? one(T) + T(2)^-80 : one(T)
+        q = ntuple(_ -> T(0.5), 6)
+        dim = BSplineInterpolationDimension(
+            K[zero(T), h], 3; t_eval = [q[1]], max_derivative_order_eval = 1
+        )
+        # The 4^6 local block exceeds the workspace cap. These Bernstein
+        # coefficients represent 3x_6/h, independently of the other axes.
+        u = [T(I[6] - 1) for I in CartesianIndices(ntuple(_ -> 4, 6))]
+        a = NDInterpolation(u, ntuple(_ -> dim, 6))
+        orders = (0, 0, 0, 0, 0, 1)
+        for value in (
+                a(q; derivative_orders = orders),
+                only(eval_grid(a; derivative_orders = orders)),
+                only(eval_unstructured(a; derivative_orders = orders)),
+            )
+            @test value isa T
+            @test value ≈ 3 / h rtol = 1024eps(T)
+        end
+    end
+end
+
 function test_deriv_10(itp, t)
     return @test itp(t; derivative_orders = (1, 0)) ≈
         ForwardDiff.derivative(t₁ -> itp(t₁, t[2]), t[1])

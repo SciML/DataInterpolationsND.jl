@@ -175,7 +175,8 @@ end
         degrees::NTuple{N_in, Int},
         weights
     ) where {N_in, N_out}
-    # The type the control points are converted to before differencing
+    # Basis weights determine the result type. Abstract knots may need a wider
+    # concrete arithmetic type for the derivative workspace.
     result_type = promote_type(
         derivative_control_type(A, idx, degrees),
         map(eltype, weights)...
