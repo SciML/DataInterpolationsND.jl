@@ -1,5 +1,6 @@
 using DataInterpolationsND
 using Adapt
+using ForwardDiff
 using Test
 
 struct CopyVectorAdapter end
@@ -255,6 +256,37 @@ end
             result = @inferred evaluate(itp)
             @test result isa Vector{Int}
             @test result == [1]
+        end
+    end
+end
+
+@testset "Linear exact integer and abstract coordinates" begin
+    n = Int64(1_700_000_000_000_000_001)
+    itp = NDInterpolation([n, n + 1], LinearInterpolationDimension([0, 1]; t_eval = [0]))
+    @test itp(0) == n
+    @test itp(0; derivative_orders = (1,)) == 1
+    for evaluate in (eval_grid, eval_unstructured)
+        @test evaluate(itp) == [n]
+        @test evaluate(itp; derivative_orders = (1,)) == [1]
+    end
+    out = zeros(Int64, 1)
+    @test eval_grid!(out, itp) == [n]
+    singleton = NDInterpolation([n], LinearInterpolationDimension([0]; t_eval = [0]))
+    @test singleton(0) == n
+    @test eval_grid(singleton) == [n]
+    union_knots = NDInterpolation([0, 2], LinearInterpolationDimension(Union{Int32, Int64}[0, 4]))
+    @test union_knots(1) == 0.5
+
+    for knots in (Real[0.0, 4.0], Float64[0.0, 4.0])
+        for points in ([1.0], Real[1.0])
+            affine = NDInterpolation([0.0, 2.0], LinearInterpolationDimension(knots; t_eval = points))
+            @test affine(1.0) == 0.5
+            @test ForwardDiff.derivative(affine, 1.0) == 0.5
+            for evaluate in (eval_grid, eval_unstructured)
+                result = evaluate(affine)
+                @test result == [0.5]
+                @test eltype(result) === Float64
+            end
         end
     end
 end

@@ -84,23 +84,39 @@ output_type(interp::NDInterpolation, ::Type{T}) where {T} =
 function output_type(
         interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}, ::Type{T_query}
     ) where {N_in, N_out, T_query}
-    T = promote_type(eltype(interp.u), map(dim -> eltype(dim.t), interp.interp_dims)..., T_query)
-    # Linear weights divide by the knot spacing even when all inputs are integers.
-    return T <: Integer ? typeof(inv(one(T))) : T
+    knot_types = map(dim -> eltype(dim.t), interp.interp_dims)
+    T = promote_type(eltype(interp.u), map(T -> isconcretetype(T) ? T : Union{}, knot_types)..., T_query)
+    return T <: Integer ? Rational{T} : T
+end
+
+function output_type(interp::NDInterpolation, t::Tuple)
+    return output_type(interp, promote_type(map(typeof, t)...))
+end
+
+function output_type(interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}, t::Tuple) where {N_in, N_out}
+    knot_types = map(dim -> eltype(dim.t), interp.interp_dims)
+    if all(isconcretetype, knot_types)
+        return output_type(interp, promote_type(map(typeof, t)...))
+    end
+    idx = get_idx(interp.interp_dims, t)
+    left = ntuple(i -> interp.interp_dims[i].t[idx[i]], N_in)
+    right = ntuple(i -> interp.interp_dims[i].t[idx[i] + !isone(length(interp.interp_dims[i].t))], N_in)
+    T = promote_type(eltype(interp.u), map(typeof, t)..., map(typeof, left)..., map(typeof, right)...)
+    return T <: Integer ? Rational{T} : T
 end
 
 function make_out(
         interp::NDInterpolation{N_in, 0},
         t::NTuple{N_in, >:Number}
     ) where {N_in}
-    return zero(output_type(interp, promote_type(map(typeof, t)...)))
+    return zero(output_type(interp, t))
 end
 
 function make_out(
         interp::NDInterpolation{N_in},
         t::NTuple{N_in, >:Number}
     ) where {N_in}
-    T = output_type(interp, promote_type(map(eltype, t)...))
+    T = output_type(interp, t)
     return similar(interp.u, T, get_output_size(interp))
 end
 

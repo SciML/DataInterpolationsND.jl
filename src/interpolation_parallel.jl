@@ -3,7 +3,8 @@ batch_output_type(interp::NDInterpolation) = eltype(interp.u)
 function batch_output_type(
         interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}
     ) where {N_in, N_out}
-    return output_type(interp, promote_type(map(dim -> eltype(dim.t_eval), interp.interp_dims)...))
+    query_types = map(dim -> eltype(dim.t_eval), interp.interp_dims)
+    return output_type(interp, promote_type(map(T -> isconcretetype(T) ? T : Union{}, query_types)...))
 end
 
 function batch_output_type(

@@ -26,7 +26,7 @@ function _interpolate!(
     # Loop over the corners of the (hyper)rectangle `t` is in
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
         any(i -> single[i] && I[i], 1:N_in) && continue
-        c = eltype(out)(inv(t_vol))
+        c = isone(t_vol) ? one(eltype(out)) : inv(eltype(out)(t_vol))
         for (t_, right_point, d, t₁, t₂, s) in zip(
                 t_eval, I, derivative_orders, tᵢ, tᵢ₊₁, single
             )
