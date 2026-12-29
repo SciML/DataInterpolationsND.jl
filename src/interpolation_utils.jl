@@ -80,14 +80,14 @@ end
 
 function make_out(
         interp::NDInterpolation{N_in, 0},
-        t::NTuple{N_in, >:Number}
+        t::Tuple{Vararg{Number, N_in}}
     ) where {N_in}
     return zero(promote_type(eltype(interp.u), map(typeof, t)...))
 end
 
 function make_out(
         interp::NDInterpolation{N_in},
-        t::NTuple{N_in, >:Number}
+        t::Tuple{Vararg{Number, N_in}}
     ) where {N_in}
     return similar(
         interp.u, promote_type(eltype(interp.u), map(eltype, t)...), get_output_size(interp)
@@ -140,18 +140,24 @@ end
 function set_eval_idx!(
         interp_dim::AbstractInterpolationDimension,
     )
-    return set_eval_idx!(execution_backend(interp_dim.t), interp_dim)
+    backend = execution_backend(interp_dim.t)
+    if folds_dimension(interp_dim)
+        return set_eval_idx!(backend, interp_dim, Val(true))
+    end
+    return set_eval_idx!(backend, interp_dim, Val(false))
 end
 
-function set_eval_idx!(::CPUBackend, interp_dim)
+function set_eval_idx!(::CPUBackend, interp_dim, fold::Val)
     for i in eachindex(interp_dim.t_eval)
-        set_eval_idx_point!(interp_dim, i)
+        set_eval_idx_point!(interp_dim, i, fold)
     end
     return nothing
 end
 
-function set_eval_idx_point!(interp_dim, i)
-    interp_dim.idx_eval[i] = get_idx(interp_dim, interp_dim.t_eval[i])
+function set_eval_idx_point!(interp_dim, i, ::Val{fold}) where {fold}
+    t = interp_dim.t_eval[i]
+    t_folded = fold ? first(fold_extrapolation(interp_dim, t)) : t
+    interp_dim.idx_eval[i] = fold ? search_folded(get_idx, interp_dim, t, t_folded) : get_idx(interp_dim, t)
     return nothing
 end
 

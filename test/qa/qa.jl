@@ -48,3 +48,4 @@ run_qa(
 # `using EllipsisNotation: EllipsisNotation, (..)` import in src as a toplevel
 # error, which is a tooling artifact, not a defect.
 include("jet.jl")
+include("extrapolation.jl")
