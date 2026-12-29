@@ -12,8 +12,9 @@ const ET = ExtrapolationType
 # "JLArrays" (a CPU stand-in that runs the same device code paths); an explicitly
 # requested backend that is unknown, not installed or not functional is an error. By
 # default the first installed and functional GPU backend is used, and the tests are
-# skipped if there is none. Backends must be in the test environment; CUDA and JLArrays
-# are, AMDGPU can be added to run on AMD GPUs.
+# skipped if there is none. CUDA uses this directory's environment; JLArrays uses the
+# separate jlarrays environment, selected by the GPU group when explicitly requested.
+# AMDGPU can be added to run on AMD GPUs.
 const BACKENDS = (
     (package = "CUDA", array_type = :CuArray, functional = :functional),
     (package = "AMDGPU", array_type = :ROCArray, functional = :functional),
