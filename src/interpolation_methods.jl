@@ -221,10 +221,10 @@ end
         A::NDInterpolation{N, NO, ID, C, U, Dims}, idx, orders, degrees, weights, out_index, ::Type{T}
     ) where {N, NO, ID, C, U, Dims, T}
     sizes = ntuple(d -> Dims.parameters[d].parameters[end] + 1, N)
-    # Three-axis Float32 stencils retain the block to avoid repeated rescaling
-    # of the same inputs; the smaller mixed stencils benefit from fusion.
+    # Bound the mixed stencil to at most eight controls; other cases retain
+    # the local block.
     return quote
-        if ($N == 2 || ($N == 3 && T === Float64)) && T <: Union{Float32, Float64} && eltype(A.u) <: Union{Float32, Float64} && all(==(1), orders)
+        if 2 <= $N <= 3 && T <: Union{Float32, Float64} && eltype(A.u) <: Union{Float32, Float64} && all(==(1), orders)
             first_derivative_component(A, idx, orders, weights, out_index, T, Val($sizes))
         else
             block_derivative(A, idx, orders, weights, out_index, T, Val($sizes))
