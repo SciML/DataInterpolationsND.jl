@@ -14,7 +14,7 @@ const ET = ExtrapolationType
 # default the first installed and functional GPU backend is used, and the tests are
 # skipped if there is none. CUDA uses this directory's environment; JLArrays uses the
 # separate jlarrays environment, selected by the GPU group when explicitly requested.
-# AMDGPU can be added to run on AMD GPUs.
+# AMDGPU can be added to run on AMD GPUs. "CPU" runs the same assertions with Arrays.
 const BACKENDS = (
     (package = "CUDA", array_type = :CuArray, functional = :functional),
     (package = "AMDGPU", array_type = :ROCArray, functional = :functional),
@@ -35,6 +35,7 @@ function load_array_type(backend; required)
 end
 
 function select_array_type(requested)
+    requested == "CPU" && return Array
     if !isempty(requested)
         index = findfirst(backend -> backend.package == requested, BACKENDS)
         isnothing(index) && error(
@@ -57,12 +58,27 @@ evaluate(itp, derivative_orders, t...) = itp(t...; derivative_orders)
 # GPU back-ends contract multiply-add pairs into FMA instructions, which the CPU does not,
 # so the results can differ in the last bits. NaN (derivatives of constant interpolation
 # at grid points) must occur at the same positions.
-function matches_cpu(out_gpu, out_cpu)
+function matches_cpu(out_gpu, out_cpu; scale = maximum(abs, out_cpu[.!isnan.(out_cpu)]; init = 0.0))
     out_gpu = Array(out_gpu)
     isequal(isnan.(out_gpu), isnan.(out_cpu)) || return false
     finite = .!isnan.(out_cpu)
+    # Extrapolated values can grow beyond the controls; retain their output scale too.
+    scale = max(scale, maximum(abs, out_cpu[finite]; init = 0.0))
     return maximum(abs, out_gpu[finite] - out_cpu[finite]; init = 0.0) ≤
-        64 * eps(maximum(abs, out_cpu[finite]; init = 0.0))
+        64 * eps(scale)
+end
+
+function matches_cpu(out_gpu, out_cpu, interp; derivative_orders = ntuple(_ -> 0, length(interp.interp_dims)))
+    # Derivatives are differences of controls divided by knot spans. Their rounding
+    # scale survives cancellation in the output (for example a zero mixed partial).
+    scale = maximum(abs, Array(interp.u); init = 0.0)
+    for (dim, order) in zip(interp.interp_dims, derivative_orders)
+        iszero(order) && continue
+        degree = dim isa BSplineInterpolationDimension ? dim.degree : 1
+        spacing = minimum(diff(Array(dim.t)))
+        scale *= (2degree / spacing)^order
+    end
+    return matches_cpu(out_gpu, out_cpu; scale)
 end
 
 @testset "CPU comparison scale" begin
@@ -70,6 +86,10 @@ end
     @test !matches_cpu([0.5 + 96eps(0.5)], [0.5])
     @test matches_cpu([NaN], [NaN])
     @test matches_cpu([0.0], [0.0])
+    interp = NDInterpolation([0.5, 0.5], LinearInterpolationDimension([0.0, 1.0]))
+    @test !matches_cpu([0.5 + 96eps(0.5)], [0.5], interp)
+    @test !matches_cpu([1.0e-4], [0.0], interp; derivative_orders = (1,))
+    @test matches_cpu([1.0e-15], [0.0], interp; derivative_orders = (1,))
 end
 
 # Values plus partial derivatives of order 1, mixed order 2 (order 2 in 1D) and order 3
@@ -106,7 +126,7 @@ else
         for derivative_orders in DERIVATIVE_ORDERS[N_in]
             out_gpu = evaluate.(Ref(itp_gpu), Ref(derivative_orders), ts_gpu...)
             out_cpu = evaluate.(Ref(itp), Ref(derivative_orders), ts...)
-            @test matches_cpu(out_gpu, out_cpu)
+            @test matches_cpu(out_gpu, out_cpu, itp; derivative_orders)
         end
     end
 
@@ -194,13 +214,13 @@ else
             vector_cpu = NDInterpolation(cat(u, 2u; dims = 3), itp_cpu.interp_dims)
             vector_gpu = NDInterpolation(AT(cat(u, 2u; dims = 3)), itp_gpu.interp_dims)
             for orders in ((0, 0), (1, 0), (0, 1), (2, 1))
-                @test matches_cpu(eval_grid(itp_gpu; derivative_orders = orders), eval_grid(itp_cpu; derivative_orders = orders))
-                @test matches_cpu(eval_unstructured(itp_gpu; derivative_orders = orders), eval_unstructured(itp_cpu; derivative_orders = orders))
-                @test matches_cpu(eval_grid(vector_gpu; derivative_orders = orders), eval_grid(vector_cpu; derivative_orders = orders))
-                @test matches_cpu(eval_unstructured(vector_gpu; derivative_orders = orders), eval_unstructured(vector_cpu; derivative_orders = orders))
+                @test matches_cpu(eval_grid(itp_gpu; derivative_orders = orders), eval_grid(itp_cpu; derivative_orders = orders), itp_cpu; derivative_orders = orders)
+                @test matches_cpu(eval_unstructured(itp_gpu; derivative_orders = orders), eval_unstructured(itp_cpu; derivative_orders = orders), itp_cpu; derivative_orders = orders)
+                @test matches_cpu(eval_grid(vector_gpu; derivative_orders = orders), eval_grid(vector_cpu; derivative_orders = orders), vector_cpu; derivative_orders = orders)
+                @test matches_cpu(eval_unstructured(vector_gpu; derivative_orders = orders), eval_unstructured(vector_cpu; derivative_orders = orders), vector_cpu; derivative_orders = orders)
                 # Scalar evaluation inside a kernel
                 out_gpu = evaluate.(Ref(adapt(AT, itp_cpu)), Ref(orders), AT(xs), AT(ys))
-                @test matches_cpu(out_gpu, evaluate.(Ref(itp_cpu), Ref(orders), xs, ys))
+                @test matches_cpu(out_gpu, evaluate.(Ref(itp_cpu), Ref(orders), xs, ys), itp_cpu; derivative_orders = orders)
             end
         end
 
@@ -222,7 +242,7 @@ else
             @test slopes[1:3] ≈ -slopes[4:6]
             @test other_slopes[1:3] ≈ other_slopes[4:6]
             cpu = NDInterpolation(u, dims(identity, ET.Reflective))
-            @test matches_cpu(slopes, eval_unstructured(cpu; derivative_orders = (1, 0)))
+            @test matches_cpu(slopes, eval_unstructured(cpu; derivative_orders = (1, 0)), cpu; derivative_orders = (1, 0))
 
             # The same through a vector valued interpolation and through `eval_grid`
             vector = NDInterpolation(AT(cat(u, -u; dims = 3)), dims(AT, ET.Reflective))
@@ -231,7 +251,8 @@ else
             @test vector_slopes[:, :, 2] ≈ -vector_slopes[:, :, 1]
             @test matches_cpu(
                 vector_slopes,
-                eval_grid(NDInterpolation(cat(u, -u; dims = 3), cpu.interp_dims); derivative_orders = (1, 0))
+                eval_grid(NDInterpolation(cat(u, -u; dims = 3), cpu.interp_dims); derivative_orders = (1, 0)),
+                NDInterpolation(cat(u, -u; dims = 3), cpu.interp_dims); derivative_orders = (1, 0)
             )
         end
 
@@ -248,8 +269,8 @@ else
             itp_cpu = NDInterpolation(u, dims(identity, xs))
             @test Array(itp_gpu.interp_dims[1].idx_eval) == itp_cpu.interp_dims[1].idx_eval
             for orders in ((0, 0), (1, 0), (1, 1))
-                @test matches_cpu(eval_grid(itp_gpu; derivative_orders = orders), eval_grid(itp_cpu; derivative_orders = orders))
-                @test matches_cpu(eval_unstructured(itp_gpu; derivative_orders = orders), eval_unstructured(itp_cpu; derivative_orders = orders))
+                @test matches_cpu(eval_grid(itp_gpu; derivative_orders = orders), eval_grid(itp_cpu; derivative_orders = orders), itp_cpu; derivative_orders = orders)
+                @test matches_cpu(eval_unstructured(itp_gpu; derivative_orders = orders), eval_unstructured(itp_cpu; derivative_orders = orders), itp_cpu; derivative_orders = orders)
             end
             # One period apart along the first axis
             shifted = NDInterpolation(AT(u), dims(AT, xs .+ 1.0))
@@ -276,9 +297,9 @@ else
                 BSplineInterpolationDimension(array(t), 2; extrapolation = mode, t_eval = array(xs), max_derivative_order_eval = 1)
             )
             for orders in ((0,), (1,))
-                @test matches_cpu(eval_grid(spline(AT); derivative_orders = orders), eval_grid(spline(identity); derivative_orders = orders))
+                @test matches_cpu(eval_grid(spline(AT); derivative_orders = orders), eval_grid(spline(identity); derivative_orders = orders), spline(identity); derivative_orders = orders)
             end
-            @test matches_cpu(evaluate.(Ref(adapt(AT, spline(identity))), Ref((0,)), AT(xs)), [spline(identity)(x) for x in xs])
+            @test matches_cpu(evaluate.(Ref(adapt(AT, spline(identity))), Ref((0,)), AT(xs)), [spline(identity)(x) for x in xs], spline(identity))
         end
 
         @testset "None checks multi-point queries on the host" begin
