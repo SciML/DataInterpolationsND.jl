@@ -2,6 +2,27 @@ using JET
 using DataInterpolationsND
 using Test
 
+grid_point_allocations(out, controls, a, orders, k) =
+    @allocated DataInterpolationsND.grid_cached_point!(out, controls, a, orders, k)
+
+@testset "Derivative grid kernel inference" begin
+    for T in (Float32, Float64)
+        dims = map((3, 2)) do p
+            BSplineInterpolationDimension(T[0, 1], p; t_eval = fill(T(0.5), 8), max_derivative_order_eval = 1)
+        end
+        a = NDInterpolation(ones(T, 4, 3), dims)
+        controls = similar(a.u)
+        orders = (1, 1)
+        DataInterpolationsND.prepare_grid_controls!(DataInterpolationsND.CPUBackend(), controls, a, orders)
+        out = zeros(T, 8, 8)
+        @test (@inferred DataInterpolationsND.grid_control_point!(controls, a, orders, (2, 2))) === nothing
+        @test (@inferred DataInterpolationsND.grid_cached_point!(out, controls, a, Val(orders), (1, 1))) === nothing
+        JET.@test_opt target_modules = (DataInterpolationsND,) DataInterpolationsND.grid_control_point!(controls, a, orders, (2, 2))
+        JET.@test_opt target_modules = (DataInterpolationsND,) DataInterpolationsND.grid_cached_point!(out, controls, a, Val(orders), (1, 1))
+        @test grid_point_allocations(out, controls, a, Val(orders), (1, 1)) == 0
+    end
+end
+
 @testset "JET static analysis" begin
     # Linear interpolation setup
     t1 = [-3.14, 1.0, 3.0, 7.6, 12.8]

@@ -41,6 +41,23 @@ function DataInterpolationsND.evaluate_batch!(
     return out
 end
 
+function DataInterpolationsND.evaluate_grid_controls!(
+        backend::CPUBackend, out::Array, controls, A::NDInterpolation{N}, orders
+    ) where {N}
+    indices = CartesianIndices(size(out)[1:N])
+    if Threads.nthreads() == 1 || length(indices) < 16_384 || aliases_interpolation(out, A)
+        return invoke(
+            DataInterpolationsND.evaluate_grid_controls!,
+            Tuple{CPUBackend, AbstractArray, Any, NDInterpolation, Any},
+            backend, out, controls, A, orders
+        )
+    end
+    Threads.@threads for I in indices
+        DataInterpolationsND.grid_cached_point!(out, controls, A, orders, Tuple(I))
+    end
+    return out
+end
+
 function DataInterpolationsND.evaluate_batch!(
         backend::KernelAbstractions.Backend, out, interp, derivative_orders, mode::Val{grid}
     ) where {grid}
@@ -96,6 +113,28 @@ end
 @kernel function basis_function_eval_kernel(interp_dim)
     i, derivative_order_plus_1 = @index(Global, NTuple)
     set_basis_function_eval_point!(interp_dim, i, derivative_order_plus_1)
+end
+
+function DataInterpolationsND.prepare_grid_controls!(backend::KernelAbstractions.Backend, controls, A, orders)
+    grid_controls_kernel(backend)(controls, A, orders; ndrange = size(controls))
+    synchronize(backend)
+    return controls
+end
+
+function DataInterpolationsND.evaluate_grid_controls!(backend::KernelAbstractions.Backend, out, controls, A::NDInterpolation{N}, orders) where {N}
+    grid_values_kernel(backend)(out, controls, A, orders; ndrange = size(out)[1:N])
+    synchronize(backend)
+    return out
+end
+
+@kernel function grid_controls_kernel(controls, A, orders)
+    k = @index(Global, NTuple)
+    DataInterpolationsND.grid_control_point!(controls, A, orders, k)
+end
+
+@kernel function grid_values_kernel(out, controls, A, orders)
+    k = @index(Global, NTuple)
+    DataInterpolationsND.grid_cached_point!(out, controls, A, orders, k)
 end
 
 end
