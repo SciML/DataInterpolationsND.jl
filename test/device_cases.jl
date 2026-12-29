@@ -92,6 +92,16 @@ function device_cases(to)
             end
         end
     end
+    @testset "Cached Float32 derivative grids" begin
+        d = BSplineInterpolationDimension(to(Float32[0, 1]), 3; t_eval = to(fill(0.5f0, 8)), max_derivative_order_eval = 1)
+        u = Float32[i * j for i in 0:3, j in 0:3]
+        for vector in (false, true)
+            data = vector ? cat(u, 2u; dims = 3) : u
+            a = NDInterpolation(to(data), (d, d))
+            expected = vector ? cat(fill(9.0f0, 8, 8), fill(18.0f0, 8, 8); dims = 3) : fill(9.0f0, 8, 8)
+            @test Array(eval_grid(a; derivative_orders = (1, 1))) == expected
+        end
+    end
     @testset "Tiled mixed derivatives" begin
         dims = ntuple(
             _ -> BSplineInterpolationDimension(

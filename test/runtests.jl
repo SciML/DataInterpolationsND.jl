@@ -6,6 +6,7 @@ run_tests(;
         @safetestset "Extrapolation" include("test_extrapolation.jl")
         @safetestset "Interpolations" include("test_interpolations.jl")
         @safetestset "Derivatives" include("test_derivatives.jl")
+        @safetestset "Derivative grids" include("test_grid_derivatives.jl")
         @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")
         @safetestset "Device integration (KA CPU)" include("test_device_cpu.jl")
         @safetestset "Interface" include("test_interface.jl")

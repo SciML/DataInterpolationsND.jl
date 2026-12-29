@@ -217,11 +217,65 @@ function derivative_control_type(A::NDInterpolation{N}, idx, degrees) where {N}
     return T
 end
 
-@generated function derivative_component(
+@inline @generated function derivative_component(
         A::NDInterpolation{N, NO, ID, C, U, Dims}, idx, orders, degrees, weights, out_index, ::Type{T}
     ) where {N, NO, ID, C, U, Dims, T}
     sizes = ntuple(d -> Dims.parameters[d].parameters[end] + 1, N)
-    return :(block_derivative(A, idx, orders, weights, out_index, T, Val($sizes)))
+    # Three-axis Float32 stencils retain the block to avoid repeated rescaling
+    # of the same inputs; the smaller mixed stencils benefit from fusion.
+    return quote
+        if ($N == 2 || ($N == 3 && T === Float64)) && T <: Union{Float32, Float64} && eltype(A.u) <: Union{Float32, Float64} && all(==(1), orders)
+            first_derivative_component(A, idx, orders, weights, out_index, T, Val($sizes))
+        else
+            block_derivative(A, idx, orders, weights, out_index, T, Val($sizes))
+        end
+    end
+end
+
+# For first partials in up to three axes, fuse the bounded (at most eight
+# controls) raw stencil with contraction instead of materializing a local block.
+@inline function raw_first_coefficient(A, cp, orders, out_index, ::Type{T}, ::Val{d}) where {T, d}
+    right = raw_first_coefficient(A, cp, orders, out_index, T, Val(d - 1))
+    orders[d] == 0 && return right
+    prev = ntuple(k -> cp[k] - Int(k == d), Val(length(cp)))
+    left = raw_first_coefficient(A, prev, orders, out_index, T, Val(d - 1))
+    return control_delta(right, left, T)
+end
+
+# Callers check the complete support, or traverse validated one-based controls.
+@inline raw_first_coefficient(A, cp, orders, out_index, ::Type{T}, ::Val{0}) where {T} =
+    T(@inbounds A.u[cp..., out_index...])
+
+@generated function apply_first_scales(raw, scales, orders, I, ::Type{T}, ::Val{N}) where {T, N}
+    phases = [
+        :(
+            if orders[$d] > 0
+                raw = scaled_delta(raw, scales[$d][I[$d]], T)
+            end
+        ) for d in 1:N
+    ]
+    return quote
+        $(Expr(:meta, :inline))
+        $(phases...)
+        raw
+    end
+end
+
+@inline function first_derivative_component(A, idx, orders, weights, out_index, ::Type{T}, ::Val{sizes}) where {T, sizes}
+    N = length(sizes)
+    checkbounds(A.u, ntuple(d -> (idx[d] - sizes[d] + 1):idx[d], Val(N))..., out_index...)
+    scales = map(A.interp_dims, idx, orders) do dim, span, r
+        iszero(r) ? ntuple(_ -> zero(T), Val(get_degree(dim) + 1)) : derivative_scale_row(dim, span, 1, T)
+    end
+    result = zero(T)
+    for I in CartesianIndices(ntuple(d -> (orders[d] + 1):sizes[d], Val(N)))
+        cp = ntuple(d -> idx[d] - sizes[d] + I[d], Val(N))
+        raw = raw_first_coefficient(A, cp, orders, out_index, T, Val(N))
+        raw = apply_first_scales(raw, scales, orders, I, T, Val(N))
+        factor = prod(ntuple(d -> T(weights[d][I[d]]), Val(N)))
+        result += factor * raw
+    end
+    return result
 end
 
 # A compact local control block: difference every active axis before any basis

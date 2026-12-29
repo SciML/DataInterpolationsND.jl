@@ -24,6 +24,9 @@ run_qa(
                 :get_output_size, :search_value,
                 # Private derivative rescaling shared with the ForwardDiff extension.
                 :half_delta, :unhalf_delta,
+                # Private grid launch hooks and per-point bodies shared with KA.
+                :prepare_grid_controls!, :evaluate_grid_controls!,
+                :grid_control_point!, :grid_cached_point!,
                 :execution_backend, :evaluate_batch!, :expand_knot_vector!,
                 :set_eval_idx!, :set_basis_function_eval!,
                 # Use Julia's array alias analysis before scheduling concurrent writes.

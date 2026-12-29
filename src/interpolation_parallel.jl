@@ -82,7 +82,10 @@ function eval_grid!(
     validate_derivative_orders(derivative_orders, interp; multi_point = true)
     @assert all(i -> size(out, i) == length(interp.interp_dims[i].t_eval), N_in) "For the first N_in dimensions of out the length must match the t_eval of the corresponding interpolation dimension."
     @assert size(out)[(N_in + 1):end] == get_output_size(interp) "The size of the last N_out dimensions of out must be the same as the output size of the interpolation."
-    evaluate_batch!(execution_backend(out), out, interp, derivative_orders, Val(true))
+    backend = execution_backend(out)
+    if !evaluate_derivative_grid!(backend, out, interp, derivative_orders)
+        evaluate_batch!(backend, out, interp, derivative_orders, Val(true))
+    end
     return out
 end
 

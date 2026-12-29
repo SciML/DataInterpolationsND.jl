@@ -76,6 +76,7 @@ include("spline_utils.jl")
 include("interpolation_utils.jl")
 include("interpolation_methods.jl")
 include("interpolation_parallel.jl")
+include("interpolation_grid.jl")
 include("plot_rec.jl")
 include("show.jl")
 
