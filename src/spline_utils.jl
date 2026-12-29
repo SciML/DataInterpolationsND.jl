@@ -1,6 +1,12 @@
 function expand_knot_vector!(::CPUBackend, knots_all, knot_values, multiplicities)
-    for i in eachindex(knot_values)
-        expand_knot_vector_point!(knots_all, knot_values, multiplicities, i)
+    offset = 0
+    for i in eachindex(knot_values, multiplicities)
+        knot_value = knot_values[i]
+        multiplicity = multiplicities[i]
+        for k in (offset + 1):(offset + multiplicity)
+            knots_all[k] = knot_value
+        end
+        offset += multiplicity
     end
     return nothing
 end

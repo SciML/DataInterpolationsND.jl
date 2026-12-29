@@ -189,3 +189,33 @@ allocations(itp, derivative_orders, t) = @allocated evaluate(itp, derivative_ord
         end
     end
 end
+
+struct CountingVector{T} <: AbstractVector{T}
+    data::Vector{T}
+    reads::Vector{Int}
+end
+CountingVector(data) = CountingVector(data, zeros(Int, length(data)))
+Base.size(v::CountingVector) = size(v.data)
+Base.IndexStyle(::Type{<:CountingVector}) = IndexLinear()
+function Base.getindex(v::CountingVector, i::Int)
+    v.reads[i] += 1
+    return v.data[i]
+end
+
+@testset "BSpline knot vector expansion" begin
+    t = collect(0.0:0.5:3.0)
+    for multiplicities in (ones(Int, 7), [4, 1, 2, 3, 1, 1, 4], [1, 4, 4, 1, 4, 1, 2])
+        dim = BSplineInterpolationDimension(t, 3; multiplicities)
+        @test dim.knots_all == reduce(vcat, fill.(t, multiplicities))
+    end
+
+    knot_values = CountingVector([0.0, 0.5, 2.0, 3.0])
+    multiplicities = CountingVector([4, 1, 3, 4])
+    knots_all = zeros(12)
+    DataInterpolationsND.expand_knot_vector!(
+        DataInterpolationsND.CPUBackend(), knots_all, knot_values, multiplicities
+    )
+    @test knots_all == [0.0, 0.0, 0.0, 0.0, 0.5, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0]
+    @test knot_values.reads == ones(Int, 4)
+    @test multiplicities.reads == ones(Int, 4)
+end
