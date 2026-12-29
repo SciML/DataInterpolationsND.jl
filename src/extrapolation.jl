@@ -187,10 +187,14 @@ end
 
 remainder_difference(a, b, period) = rem(a - b, period, RoundNearest)
 function remainder_difference(a::AbstractFloat, b::AbstractFloat, period)
-    s = a - b
-    z = s - a
-    error = (a - (s - z)) - (b + z)
+    s, error = compensated_sum(a, -b)
     return rem(rem(s, period, RoundNearest) + error, period, RoundNearest)
+end
+
+function compensated_sum(a, b)
+    s = a + b
+    z = s - a
+    return s, (a - (s - z)) + (b - z)
 end
 
 fold_remainder(value, period) = rem(value, period, RoundNearest)
@@ -200,17 +204,20 @@ fold_remainder(value::Unsigned, period::AbstractFloat) = fold_remainder(signed_q
 # whole integer first can discard the very bits that determine its phase.
 function fold_remainder(value::FixedSigned, period::AbstractFloat)
     magnitude = value < 0 ? -unsigned(value) : unsigned(value)
-    r = zero(period)
-    for shift in reverse(0:16:(8sizeof(value) - 1))
-        chunk = (magnitude >> shift) & 0xffff
-        a = rem(ldexp(r, 16), period, RoundNearest)
-        b = rem(typeof(period)(chunk), period, RoundNearest)
-        s = a + b
-        z = s - a
-        error = (a - (s - z)) + (b - z)
-        r = rem(rem(s, period, RoundNearest) + error, period, RoundNearest)
+    # Float16 needs exact smaller chunks and a wider shifted remainder to avoid
+    # overflow. The Float32/Float64 paths retain their 16-bit chunks and arithmetic.
+    bits = period isa Float16 ? 8 : 16
+    work_period = period isa Float16 ? widen(period) : period
+    mask = (one(magnitude) << bits) - one(magnitude)
+    r = zero(work_period)
+    for shift in reverse(0:bits:(8sizeof(value) - 1))
+        chunk = (magnitude >> shift) & mask
+        a = rem(ldexp(r, bits), work_period, RoundNearest)
+        b = rem(typeof(work_period)(chunk), work_period, RoundNearest)
+        s, error = compensated_sum(a, b)
+        r = rem(rem(s, work_period, RoundNearest) + error, work_period, RoundNearest)
     end
-    return value < 0 ? -r : r
+    return typeof(period)(value < 0 ? -r : r)
 end
 
 # Coordinate type of a grid element type. Unsigned grids use a wider signed type, so that

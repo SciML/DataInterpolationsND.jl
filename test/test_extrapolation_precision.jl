@@ -1,6 +1,20 @@
 using DataInterpolationsND, ForwardDiff, Random, Test
 const ET = ExtrapolationType
 
+@testset "Float16 integer phases" begin
+    for mode in (ET.Periodic, ET.Reflective), x in (-3619, 65535, typemax(Int64))
+        t = Float16[0, 3.62]
+        p = Rational{BigInt}(last(t))
+        r = mod(big(x), mode == ET.Periodic ? p : 2p)
+        expected_sign = mode == ET.Periodic || r <= p
+        expected = expected_sign ? r : 2p - r
+        dim = LinearInterpolationDimension(t; extrapolation = mode)
+        folded, keep_sign = DataInterpolationsND.fold_extrapolation(dim, x)
+        @test folded == Float16(expected)
+        @test keep_sign == expected_sign
+    end
+end
+
 # Exact arithmetic on the represented inputs, independent of the folding implementation.
 function exact_linear(t, u, x, mode, derivative)
     t, u, x = Rational{BigInt}.(t), Rational{BigInt}.(u), Rational{BigInt}(x)
