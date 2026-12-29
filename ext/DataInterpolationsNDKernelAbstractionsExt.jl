@@ -22,7 +22,7 @@ function aliases_interpolation(out, interp)
 end
 
 function DataInterpolationsND.evaluate_batch!(
-        backend::CPUBackend, out::Array, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}
+        backend::CPUBackend, out::Array, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}, fold::Val
     ) where {N_in, grid}
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
     indices = CartesianIndices(dims)
@@ -31,29 +31,29 @@ function DataInterpolationsND.evaluate_batch!(
     if Threads.nthreads() == 1 || length(indices) < 16_384 || aliases_interpolation(out, interp)
         return invoke(
             DataInterpolationsND.evaluate_batch!,
-            Tuple{CPUBackend, AbstractArray, NDInterpolation, Any, Val},
-            backend, out, interp, derivative_orders, mode
+            Tuple{CPUBackend, AbstractArray, NDInterpolation, Any, Val, Val},
+            backend, out, interp, derivative_orders, mode, fold
         )
     end
     Threads.@threads for index in indices
-        evaluate_point!(out, interp, derivative_orders, mode, Tuple(index))
+        evaluate_point!(out, interp, derivative_orders, mode, Tuple(index), fold)
     end
     return out
 end
 
 function DataInterpolationsND.evaluate_batch!(
-        backend::KernelAbstractions.Backend, out, interp, derivative_orders, mode::Val{grid}
+        backend::KernelAbstractions.Backend, out, interp, derivative_orders, mode::Val{grid}, fold::Val
     ) where {grid}
     N_in = length(interp.interp_dims)
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
-    eval_kernel(backend)(out, interp, derivative_orders, mode; ndrange = dims)
+    eval_kernel(backend)(out, interp, derivative_orders, mode, fold; ndrange = dims)
     synchronize(backend)
     return out
 end
 
-function DataInterpolationsND.set_eval_idx!(backend::KernelAbstractions.Backend, interp_dim)
+function DataInterpolationsND.set_eval_idx!(backend::KernelAbstractions.Backend, interp_dim, fold::Val)
     if !isempty(interp_dim.t_eval)
-        set_idx_kernel(backend)(interp_dim; ndrange = length(interp_dim.t_eval))
+        set_idx_kernel(backend)(interp_dim, fold; ndrange = length(interp_dim.t_eval))
     end
     synchronize(backend)
     return nothing
@@ -67,9 +67,9 @@ function DataInterpolationsND.expand_knot_vector!(backend::KernelAbstractions.Ba
     return nothing
 end
 
-function DataInterpolationsND.set_basis_function_eval!(backend::KernelAbstractions.Backend, interp_dim)
+function DataInterpolationsND.set_basis_function_eval!(backend::KernelAbstractions.Backend, interp_dim, fold::Val)
     basis_function_eval_kernel(backend)(
-        interp_dim;
+        interp_dim, fold;
         ndrange = (length(interp_dim.t_eval), interp_dim.max_derivative_order_eval + 1)
     )
     synchronize(backend)
@@ -78,14 +78,14 @@ end
 
 # Interpolation contains views used in broadcasting; KA CPU Const wrappers do not
 # support the alias checks these views require.
-@kernel function eval_kernel(out, interp, derivative_orders, grid)
+@kernel function eval_kernel(out, interp, derivative_orders, grid, fold)
     k = @index(Global, NTuple)
-    evaluate_point!(out, interp, derivative_orders, grid, k)
+    evaluate_point!(out, interp, derivative_orders, grid, k, fold)
 end
 
-@kernel function set_idx_kernel(interp_dim)
+@kernel function set_idx_kernel(interp_dim, fold)
     i = @index(Global, Linear)
-    set_eval_idx_point!(interp_dim, i)
+    set_eval_idx_point!(interp_dim, i, fold)
 end
 
 @kernel function expand_knot_vector_kernel(knots_all, @Const(knot_values), @Const(multiplicities))
@@ -93,9 +93,9 @@ end
     expand_knot_vector_point!(knots_all, knot_values, multiplicities, i)
 end
 
-@kernel function basis_function_eval_kernel(interp_dim)
+@kernel function basis_function_eval_kernel(interp_dim, fold)
     i, derivative_order_plus_1 = @index(Global, NTuple)
-    set_basis_function_eval_point!(interp_dim, i, derivative_order_plus_1)
+    set_basis_function_eval_point!(interp_dim, i, derivative_order_plus_1, fold)
 end
 
 end

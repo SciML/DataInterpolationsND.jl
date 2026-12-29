@@ -88,7 +88,7 @@ function eval_grid!(
     return out
 end
 
-function evaluate_point!(out, A, derivative_orders, ::Val{eval_grid}, k) where {eval_grid}
+@inline function evaluate_point!(out, A, derivative_orders, ::Val{eval_grid}, k, ::Val{fold}) where {eval_grid, fold}
     N_in = length(A.interp_dims)
     N_out = ndims(A.u) - N_in
 
@@ -105,9 +105,12 @@ function evaluate_point!(out, A, derivative_orders, ::Val{eval_grid}, k) where {
     multi_point_index = eval_grid ? k : only(k)
 
     # `idx_eval` and the precomputed BSpline basis functions already use the folded points
-    t_folded, keep_sign = fold_extrapolation(A.interp_dims, t_eval)
-
-    flip = fold_flips_sign(keep_sign, derivative_orders)
+    t_folded, flip = if fold
+        coordinates, keep_sign = fold_extrapolation(A.interp_dims, t_eval)
+        coordinates, fold_flips_sign(keep_sign, derivative_orders)
+    else
+        t_eval, false
+    end
 
     if iszero(N_out)
         val = _interpolate!(
@@ -122,12 +125,19 @@ function evaluate_point!(out, A, derivative_orders, ::Val{eval_grid}, k) where {
     return nothing
 end
 
+function evaluate_batch!(backend, out, interp, derivative_orders, mode)
+    if needs_folding(interp)
+        return evaluate_batch!(backend, out, interp, derivative_orders, mode, Val(true))
+    end
+    return evaluate_batch!(backend, out, interp, derivative_orders, mode, Val(false))
+end
+
 function evaluate_batch!(
-        ::CPUBackend, out, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}
+        ::CPUBackend, out, interp::NDInterpolation{N_in}, derivative_orders, mode::Val{grid}, fold::Val
     ) where {N_in, grid}
     dims = grid ? size(out)[1:N_in] : (size(out, 1),)
     for index in CartesianIndices(dims)
-        evaluate_point!(out, interp, derivative_orders, mode, Tuple(index))
+        evaluate_point!(out, interp, derivative_orders, mode, Tuple(index), fold)
     end
     return out
 end

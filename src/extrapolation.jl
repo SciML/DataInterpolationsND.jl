@@ -72,7 +72,8 @@ function extrapolation_boundary(dim, t)
     end
 end
 
-function hold_edge(dim, t)
+@inline function hold_edge(dim, t)
+    t = query_coordinate(dim, t)
     boundary, mode, outside = extrapolation_boundary(dim, t)
     hold = outside && mode == ExtrapolationType.Constant
     return hold ? to_coordinate(boundary) + zero(t) : t, hold
@@ -81,6 +82,15 @@ end
 const SmallUnsigned = Union{UInt8, UInt16, UInt32, UInt64}
 const FixedSigned = Union{Int8, Int16, Int32, Int64, Int128}
 const FixedInteger = Union{FixedSigned, SmallUnsigned, UInt128}
+
+folds_dimension(dim) = dim.extrapolation == ExtrapolationType.Periodic ||
+    dim.extrapolation == ExtrapolationType.Reflective
+needs_folding(dims::Tuple) = any(folds_dimension, dims)
+needs_folding(interp::NDInterpolation) = !iszero(interp.extrapolation_flags & 0x02)
+function extrapolation_flags(dims)
+    checks = any(dim -> dim.extrapolation == ExtrapolationType.None, dims) ? 0x01 : 0x00
+    return checks | (needs_folding(dims) ? 0x02 : 0x00)
+end
 
 @inline function query_coordinate(dim::AbstractInterpolationDimension, t::Number)
     t = signed_query(t)

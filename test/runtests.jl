@@ -6,6 +6,7 @@ run_tests(;
         @safetestset "Extrapolation" include("test_extrapolation.jl")
         @safetestset "Extrapolation modes" include("test_extrapolation_modes.jl")
         @safetestset "Extrapolation precision" include("test_extrapolation_precision.jl")
+        @safetestset "Non-folding paths" include("test_nonfolding.jl")
         @safetestset "Interpolations" include("test_interpolations.jl")
         @safetestset "Derivatives" include("test_derivatives.jl")
         @safetestset "DataInterpolations" include("test_datainterpolations_comparison.jl")

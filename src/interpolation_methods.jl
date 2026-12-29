@@ -37,7 +37,7 @@ function _interpolate!(
             elseif right_point
                 iszero(d) ? coordinate_difference(typeof(c), t_, t₁) : one(t_)
             else
-                iszero(d) ? coordinate_difference(typeof(c), t₂, t_) : -one(t_)
+                iszero(d) ? coordinate_difference(typeof(c), t₂, t_) : -one(c)
             end
         end
         J = (ntuple(i -> idx[i] + I[i], N_in)..., ..)

@@ -196,21 +196,26 @@ function get_basis_function_values_all(
 end
 
 function set_basis_function_eval!(itp_dim::BSplineInterpolationDimension)::Nothing
-    return set_basis_function_eval!(execution_backend(itp_dim.t_eval), itp_dim)
+    backend = execution_backend(itp_dim.t_eval)
+    if folds_dimension(itp_dim)
+        return set_basis_function_eval!(backend, itp_dim, Val(true))
+    end
+    return set_basis_function_eval!(backend, itp_dim, Val(false))
 end
 
-function set_basis_function_eval!(::CPUBackend, itp_dim)
+function set_basis_function_eval!(::CPUBackend, itp_dim, fold::Val)
     for derivative_order_plus_1 in 1:(itp_dim.max_derivative_order_eval + 1)
         for i in eachindex(itp_dim.t_eval)
-            set_basis_function_eval_point!(itp_dim, i, derivative_order_plus_1)
+            set_basis_function_eval_point!(itp_dim, i, derivative_order_plus_1, fold)
         end
     end
     return nothing
 end
 
-function set_basis_function_eval_point!(itp_dim, i, derivative_order_plus_1)
+function set_basis_function_eval_point!(itp_dim, i, derivative_order_plus_1, ::Val{fold}) where {fold}
     # The sign change of derivatives on mirrored copies is applied in `evaluate_point!`
-    t_folded, _ = fold_extrapolation(itp_dim, itp_dim.t_eval[i])
+    t = itp_dim.t_eval[i]
+    t_folded = fold ? first(fold_extrapolation(itp_dim, t)) : t
     return itp_dim.basis_function_eval[
         i,
         :,
