@@ -26,15 +26,6 @@ function load_array_type(backend; required)
         return nothing
     end
     mod = Base.require(Main, Symbol(backend.package))
-    if backend.package == "JLArrays"
-        # JLArrays executes kernels synchronously. Older releases do not provide
-        # KernelAbstractions' synchronization method for their backend.
-        array = Base.invokelatest(getproperty(mod, backend.array_type), [0.0])
-        backend_type = typeof(Base.invokelatest(KernelAbstractions.get_backend, array))
-        if !hasmethod(KernelAbstractions.synchronize, Tuple{backend_type})
-            @eval KernelAbstractions.synchronize(::$backend_type) = nothing
-        end
-    end
     if !(isnothing(backend.functional) || Base.invokelatest(getproperty(mod, backend.functional)))
         required && error("GPU_BACKEND=$(backend.package) is not functional")
         return nothing
