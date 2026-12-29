@@ -65,5 +65,15 @@ using PrecompileTools: @compile_workload, @setup_workload
         interp_1d_bs = NDInterpolation(u_bs_1d, (bdim_1d,))
         interp_1d_bs(0.5)
         interp_1d_bs(0.5; derivative_orders = (1,))
+
+        # 1D with vector-valued output
+        u_vec = rand(6, 2)
+        NDInterpolation(u_vec, (dim_1d,))(0.5)
+        NDInterpolation(u_vec, (cdim_1d,))(0.5)
+
+        # Cubic BSpline, a separate specialization from degree 2
+        bdim_cubic = BSplineInterpolationDimension(t_bs_1d, 3)
+        NDInterpolation(rand(6), (bdim_cubic,))(0.5)
+        NDInterpolation(rand(6, 2), (bdim_cubic,))(0.5)
     end
 end
