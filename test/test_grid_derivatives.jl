@@ -1,8 +1,8 @@
 using Test, DataInterpolationsND
 
-struct CountedControls{T, N} <: AbstractArray{T, N}
+struct CountedControls{T, N, R <: Ref{Int}} <: AbstractArray{T, N}
     data::Array{T, N}
-    reads::Base.RefValue{Int}
+    reads::R
 end
 Base.size(a::CountedControls) = size(a.data)
 Base.IndexStyle(::Type{<:CountedControls}) = IndexLinear()
