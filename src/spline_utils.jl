@@ -99,7 +99,7 @@ function get_basis_function_values(
 
     boundary, mode, outside = extrapolation_boundary(itp_dim, t)
     t_eval = t
-    if outside && mode != ExtrapolationType.Extension
+    if outside && (mode == ExtrapolationType.Constant || mode == ExtrapolationType.Linear)
         if mode == ExtrapolationType.Constant
             derivative_order > 0 && return ntuple(_ -> _zero, degree_plus_1)
             t_eval = to_coordinate(boundary) + zero(t)

@@ -63,13 +63,10 @@ end
 # `Extension`.
 function extrapolation_boundary(dim, t)
     value = search_value(t)
-    mode = dim.extrapolation
-    mode = mode == ExtrapolationType.Constant || mode == ExtrapolationType.Linear ? mode :
-        ExtrapolationType.Extension
     return if value < first(dim.t)
-        first(dim.t), mode, true
+        first(dim.t), dim.extrapolation, true
     elseif value > last(dim.t)
-        last(dim.t), mode, true
+        last(dim.t), dim.extrapolation, true
     else
         value, ExtrapolationType.Extension, false
     end
@@ -85,15 +82,7 @@ const SmallUnsigned = Union{UInt8, UInt16, UInt32, UInt64}
 const FixedSigned = Union{Int8, Int16, Int32, Int64, Int128}
 const FixedInteger = Union{FixedSigned, SmallUnsigned, UInt128}
 
-"""
-    fold_extrapolation(dim, t) -> (t_folded, keep_sign)
-
-Map `t` onto the grid of `dim` for `Periodic` and `Reflective` extrapolation; other modes
-and points in the grid keep `t` unchanged, preserving its order relative to the knots.
-`keep_sign` is `false` on mirrored
-copies of a reflective dimension, where odd derivatives change sign.
-"""
-@inline function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
+@inline function query_coordinate(dim::AbstractInterpolationDimension, t::Number)
     t = signed_query(t)
     # Widen integer coordinates together, but never round an integer query onto a
     # floating knot. In that mixed case folding can return a different coordinate type.
@@ -101,6 +90,18 @@ copies of a reflective dimension, where odd derivatives change sign.
     if !(search_value(t) isa Integer && eltype(dim.t) <: AbstractFloat)
         t = convert(T, t)
     end
+    return t
+end
+
+"""
+    fold_extrapolation(dim, t) -> (t_folded, keep_sign)
+
+Map `t` onto the grid of `dim` for `Periodic` and `Reflective` extrapolation; other modes
+and points in the grid keep its value, preserving its order relative to the knots.
+`keep_sign` is `false` on mirrored copies, where odd derivatives change sign.
+"""
+@inline function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
+    t = query_coordinate(dim, t)
     mode = dim.extrapolation
     if !(mode == ExtrapolationType.Periodic || mode == ExtrapolationType.Reflective)
         return t, true
@@ -111,8 +112,8 @@ copies of a reflective dimension, where odd derivatives change sign.
     if isone(length(dim.t)) || (t0 <= value <= t1)
         return t, true
     end
-    # The folded point lies in the grid, so it fits in `T`. Fixed width integers are folded
-    # in their common type. Otherwise the period is computed once, as exactly as possible,
+    # Fixed width integers are folded in their common type. Otherwise the period is
+    # computed once, as exactly as possible,
     # in the type `S` of the query (see `fold_period`), and the grid values are used as
     # they are.
     S = promote_type(typeof(signed_query(value)), coordinate_type(eltype(dim.t)))
