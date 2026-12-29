@@ -95,7 +95,7 @@ end
 @inline function query_coordinate(dim::AbstractInterpolationDimension, t::Number)
     t = signed_query(t)
     # Widen integer coordinates together, but never round an integer query onto a
-    # floating knot. In that mixed case folding can return a different coordinate type.
+    # floating knot. Interval searches and differences still use the original query.
     T = promote_type(typeof(t), coordinate_type(eltype(dim.t)))
     if !(search_value(t) isa Integer && eltype(dim.t) <: AbstractFloat)
         t = convert(T, t)
@@ -107,20 +107,22 @@ end
     fold_extrapolation(dim, t) -> (t_folded, keep_sign)
 
 Map `t` onto the grid of `dim` for `Periodic` and `Reflective` extrapolation; other modes
-and points in the grid keep its value, preserving its order relative to the knots.
+and points in the grid keep its value in the arithmetic coordinate type. Interval
+searches use the original query when it is not folded, before this conversion.
 `keep_sign` is `false` on mirrored copies, where odd derivatives change sign.
 """
 @inline function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
-    t = query_coordinate(dim, t)
+    t = signed_query(t)
+    value = search_value(t)
+    coordinate = convert(promote_type(typeof(t), coordinate_type(eltype(dim.t))), t)
     mode = dim.extrapolation
     if !(mode == ExtrapolationType.Periodic || mode == ExtrapolationType.Reflective)
-        return t, true
+        return coordinate, true
     end
     t0 = first(dim.t)
     t1 = last(dim.t)
-    value = search_value(t)
     if isone(length(dim.t)) || (t0 <= value <= t1)
-        return t, true
+        return coordinate, true
     end
     # Fixed width integers are folded in their common type. Otherwise the period is
     # computed once, as exactly as possible,
@@ -135,8 +137,20 @@ and points in the grid keep its value, preserving its order relative to the knot
     end
     # The folded point is assembled as `(t - value) + folded` so that dual numbers keep
     # their partials (with flipped sign on mirrored copies).
-    return keep_sign ? (t - value) + folded : (value - t) + folded, keep_sign
+    return convert(typeof(coordinate), keep_sign ? (t - value) + folded : (value - t) + folded), keep_sign
 end
+
+# Compare before converting an integer query to the floating grid's coordinate type.
+# Branch around the search itself, so no tuple with union-typed elements reaches a GPU.
+@inline function search_folded(f, dim, original, folded)
+    value = search_value(original)
+    if !folds_dimension(dim) || first(dim.t) <= value <= last(dim.t)
+        return f(dim, original)
+    end
+    return f(dim, folded)
+end
+
+search_folded(f, dim, ::Nothing, folded) = f(dim, folded)
 
 # Fold `value` outside `[t0, t1]` onto the grid: `r = mod(value - t0, P)` with the period
 # `P = t1 - t0` (`Periodic`) or `P = 2(t1 - t0)` (`Reflective`, mirrored if `r > t1 - t0`).

@@ -83,7 +83,7 @@ include("plot_rec.jl")
 include("show.jl")
 
 # Multiple `t` arguments to tuple (can these 2 be done in 1?)
-function (interp::NDInterpolation)(t_args::Vararg{Number}; kwargs...)
+@inline function (interp::NDInterpolation)(t_args::Vararg{Number}; kwargs...)
     return interp(t_args; kwargs...)
 end
 
@@ -115,14 +115,14 @@ end
 
 @noinline function interpolate_folded(out, interp::NDInterpolation{N_in}, t, derivative_orders) where {N_in}
     t_folded, keep_sign = fold_extrapolation(interp.interp_dims, t)
-    idx = get_idx(interp.interp_dims, t_folded)
+    idx = map((dim, original, folded) -> search_folded(get_idx, dim, original, folded), interp.interp_dims, t, t_folded)
     @assert size(out) == size(interp.u)[(N_in + 1):end] "The size of out must match the size of the last N_out dimensions of u."
-    out = _interpolate!(out, interp, t_folded, idx, derivative_orders, nothing)
+    out = interpolate_query!(out, interp, t, t_folded, idx, derivative_orders, nothing)
     return fold_flips_sign(keep_sign, derivative_orders) ? negate!!(out) : out
 end
 
 # Out of place single input evaluation
-function (interp::NDInterpolation)(t::Tuple{Vararg{Number}}; kwargs...)
+@inline function (interp::NDInterpolation)(t::Tuple{Vararg{Number}}; kwargs...)
     out = make_out(interp, t)
     return interp(out, t; kwargs...)
 end

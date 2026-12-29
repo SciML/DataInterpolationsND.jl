@@ -227,7 +227,7 @@ end
                 ([1.0, 2.0], UInt128(5)), (Bool[false, true], 3), (Bool[false, true], 0.5),
             ), mode in (ET.Linear, ET.Periodic, ET.Reflective)
         dim = LinearInterpolationDimension(t; extrapolation = mode)
-        @test fold(dim, x) isa Tuple{Number, Bool}
+        @test @inferred(fold(dim, x)) isa Tuple{Number, Bool}
         @test @inferred(NDInterpolation([1.0, 3.0], dim)(x)) isa Float64
     end
     # Same-type floating queries retain inference on the common evaluation path.
@@ -238,7 +238,8 @@ end
     # In-domain mixed queries must retain their ordering, even when promotion rounds.
     for mode in instances(ET.T)
         dim = ConstantInterpolationDimension(Float32[16777216, 16777220]; extrapolation = mode)
-        @test first(fold(dim, 16777219)) === 16777219
+        @test @inferred(fold(dim, 16777219)) === (Float32(16777219), true)
+        @test DataInterpolationsND.search_folded(DataInterpolationsND.get_idx, dim, 16777219, first(fold(dim, 16777219))) == 1
     end
 end
 

@@ -1,3 +1,16 @@
+@inline interpolate_query!(out, A, original, folded, idx, orders, point) =
+    _interpolate!(out, A, folded, idx, orders, point)
+
+@inline function interpolate_query!(
+        out, A::NDInterpolation{N, M, ID}, original, folded, idx, orders, point
+    ) where {N, M, ID <: ConstantInterpolationDimension}
+    return _interpolate!(out, A, folded, idx, orders, point, original)
+end
+
+query_outside(dim, t) = extrapolation_boundary(dim, t)[3]
+query_at_knot(dim, t) = !isempty(searchsorted(dim.t, search_value(t)))
+query_at_end(dim, t) = search_value(t) >= last(dim.t)
+
 function _interpolate!(
         out,
         A::NDInterpolation{N_in, N_out, ID},
@@ -56,14 +69,15 @@ function _interpolate!(
         t::Tuple{Vararg{Number, N_in}},
         idx::NTuple{N_in, <:Integer},
         derivative_orders::NTuple{N_in, <:Integer},
-        multi_point_index
+        multi_point_index,
+        original_queries::Tuple = ntuple(_ -> nothing, Val(N_in))
     ) where {N_in, N_out, ID <: ConstantInterpolationDimension}
     if any(>(0), derivative_orders)
         if any(
                 i -> derivative_orders[i] > 0 &&
                     (
                     isone(length(A.interp_dims[i].t)) ||
-                        extrapolation_boundary(A.interp_dims[i], t[i])[3]
+                        search_folded(query_outside, A.interp_dims[i], original_queries[i], t[i])
                 ),
                 1:N_in
             )
@@ -71,7 +85,7 @@ function _interpolate!(
         end
         return if any(
                 i -> !isone(length(A.interp_dims[i].t)) &&
-                    !isempty(searchsorted(A.interp_dims[i].t, search_value(t[i]))),
+                    search_folded(query_at_knot, A.interp_dims[i], original_queries[i], t[i]),
                 1:N_in
             )
             typed_nan(out)
@@ -81,7 +95,7 @@ function _interpolate!(
     end
     # Use a new variable to avoid shadowing/capturing idx in the ntuple closure
     idx_adjusted = ntuple(N_in) do i
-        search_value(t[i]) >= A.interp_dims[i].t[end] ? length(A.interp_dims[i].t) : idx[i]
+        search_folded(query_at_end, A.interp_dims[i], original_queries[i], t[i]) ? length(A.interp_dims[i].t) : idx[i]
     end
     if iszero(N_out)
         out = A.u[idx_adjusted...]

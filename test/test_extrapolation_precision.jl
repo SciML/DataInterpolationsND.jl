@@ -37,11 +37,15 @@ function exact_linear(t, u, x, mode, derivative)
 end
 
 @testset "Mixed query ordering" begin
-    for mode in instances(ET.T), queries in ([16777218, 16777219, 16777220], UInt[16777218, 16777219, 16777220])
+    for mode in instances(ET.T), queries in ([16777217, 16777218, 16777219, 16777220], UInt[16777217, 16777218, 16777219, 16777220])
         itp = NDInterpolation([10.0, 20.0], ConstantInterpolationDimension(Float32[16777216, 16777220]; extrapolation = mode, t_eval = queries))
-        @test itp.(queries) == [10, 10, 20]
-        @test eval_grid(itp) == [10, 10, 20]
-        @test eval_unstructured(itp) == [10, 10, 20]
+        @test itp.(queries) == [10, 10, 10, 20]
+        @test eval_grid(itp) == [10, 10, 10, 20]
+        @test eval_unstructured(itp) == [10, 10, 10, 20]
+        expected = [0.0, 0.0, 0.0, NaN]
+        @test isequal([itp(x; derivative_orders = (1,)) for x in queries], expected)
+        @test isequal(eval_grid(itp; derivative_orders = (1,)), expected)
+        @test isequal(eval_unstructured(itp; derivative_orders = (1,)), expected)
     end
 end
 

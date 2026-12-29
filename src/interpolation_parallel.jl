@@ -113,13 +113,19 @@ end
     end
 
     if iszero(N_out)
-        val = _interpolate!(
-            make_out(A, t_eval), A, t_folded, idx_eval, derivative_orders, multi_point_index
-        )
+        val = if fold
+            interpolate_query!(make_out(A, t_eval), A, t_eval, t_folded, idx_eval, derivative_orders, multi_point_index)
+        else
+            _interpolate!(make_out(A, t_eval), A, t_folded, idx_eval, derivative_orders, multi_point_index)
+        end
         out[k...] = flip ? -val : val
     else
         out_k = view(out, k..., ..)
-        _interpolate!(out_k, A, t_folded, idx_eval, derivative_orders, multi_point_index)
+        if fold
+            interpolate_query!(out_k, A, t_eval, t_folded, idx_eval, derivative_orders, multi_point_index)
+        else
+            _interpolate!(out_k, A, t_folded, idx_eval, derivative_orders, multi_point_index)
+        end
         flip && negate!!(out_k)
     end
     return nothing

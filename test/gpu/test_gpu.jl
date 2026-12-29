@@ -184,6 +184,37 @@ else
         @test Array(eval_unstructured!(out, itp_gpu)) ≈ expected
     end
 
+    @testset "Integer queries on floating grids ($N D, $modes)" for N in (1, 2), modes in (
+                N == 1 ? (nothing, (ET.Periodic,), (ET.Reflective,)) :
+                (
+                    nothing, (ET.Periodic, ET.Periodic), (ET.Reflective, ET.Reflective),
+                    (ET.Periodic, ET.Linear), (ET.Periodic, ET.None),
+                )
+            )
+        for (t, xs) in (
+                (Float32[0, 0.25, 0.5, 0.75, 1], [-1001, -2, 0, 1, 2, 1001]),
+                (Float32[16777216, 16777220], [16777217, 16777218, 16777219, 16777220]),
+            )
+            dims(array) = ntuple(N) do i
+                kwargs = isnothing(modes) ? (;) : (; extrapolation = modes[i])
+                queries = !isnothing(modes) && modes[i] == ET.None ? clamp.(xs, Int(first(t)), Int(last(t))) : xs
+                ConstantInterpolationDimension(array(t); t_eval = array(queries), kwargs...)
+            end
+            u = reshape(Float32.(1:(length(t)^N)), ntuple(_ -> length(t), N))
+            cpu = NDInterpolation(u, dims(identity))
+            gpu = NDInterpolation(AT(u), dims(AT))
+            for axis in 0:N
+                orders = ntuple(i -> Int(i == axis), N)
+                @test isequal(Array(eval_grid(gpu; derivative_orders = orders)), eval_grid(cpu; derivative_orders = orders))
+                @test isequal(Array(eval_unstructured(gpu; derivative_orders = orders)), eval_unstructured(cpu; derivative_orders = orders))
+                @test isequal(
+                    Array(evaluate.(Ref(gpu), Ref(orders), map(dim -> dim.t_eval, gpu.interp_dims)...)),
+                    evaluate.(Ref(cpu), Ref(orders), map(dim -> dim.t_eval, cpu.interp_dims)...)
+                )
+            end
+        end
+    end
+
     @testset "Folded extrapolation" begin
         # Points on both sides of the grids, several periods away, and inside
         xs = [-2.35, -0.4, 0.3, 1.63, 3.33]

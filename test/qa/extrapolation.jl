@@ -17,6 +17,17 @@ evaluate_one!(out, interp) = DataInterpolationsND.evaluate_point!(out, interp, (
     end
 end
 
+@testset "Integer queries on floating grids" begin
+    for mode in instances(ExtrapolationType.T)
+        dim = ConstantInterpolationDimension(Float32[0, 0.5, 1]; extrapolation = mode)
+        interp = NDInterpolation(Float32[0, 1, 2], dim)
+        @test @inferred(DataInterpolationsND.fold_extrapolation(dim, 1)) isa Tuple{Float32, Bool}
+        @test @inferred(evaluate_scalar(interp, 1)) isa Float32
+        JET.@test_opt target_modules = (DataInterpolationsND,) evaluate_scalar(interp, 1)
+        @test isempty(AllocCheck.check_allocs(evaluate_scalar, (typeof(interp), Int)))
+    end
+end
+
 @testset "Non-folding batches" begin
     for dim in (
             ConstantInterpolationDimension([0.0, 0.5, 1.0]; t_eval = [0.25, 0.75]),

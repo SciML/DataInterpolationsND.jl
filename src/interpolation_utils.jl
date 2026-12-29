@@ -157,7 +157,7 @@ end
 function set_eval_idx_point!(interp_dim, i, ::Val{fold}) where {fold}
     t = interp_dim.t_eval[i]
     t_folded = fold ? first(fold_extrapolation(interp_dim, t)) : t
-    interp_dim.idx_eval[i] = get_idx(interp_dim, t_folded)
+    interp_dim.idx_eval[i] = fold ? search_folded(get_idx, interp_dim, t, t_folded) : get_idx(interp_dim, t)
     return nothing
 end
 
