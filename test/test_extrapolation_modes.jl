@@ -218,7 +218,7 @@ end
     end
 end
 
-@testset "Folding is type stable" begin
+@testset "Folding preserves coordinates" begin
     fold = DataInterpolationsND.fold_extrapolation
     for (t, x) in (
                 (UInt[1, 2], -1), (UInt[1, 2], 1), ([1, 2], Int32(5)), ([1, 2], UInt(5)),
@@ -227,18 +227,18 @@ end
                 ([1.0, 2.0], UInt128(5)), (Bool[false, true], 3), (Bool[false, true], 0.5),
             ), mode in (ET.Linear, ET.Periodic, ET.Reflective)
         dim = LinearInterpolationDimension(t; extrapolation = mode)
-        @test @inferred(fold(dim, x)) isa Tuple{Number, Bool}
+        @test fold(dim, x) isa Tuple{Number, Bool}
         @test @inferred(NDInterpolation([1.0, 3.0], dim)(x)) isa Float64
     end
-    # Coordinates are only widened where differences could wrap around. `Int` and `UInt`
-    # are 32 bits wide on 32-bit platforms, so the fixed width cases name their widths.
-    for (t, x, T) in (
-                ([1, 2], 5, Int), ([1, 2], Int32(5), Int), (UInt[1, 2], 5, signed(widen(UInt))),
-                (Int64[1, 2], Int32(5), Int64), (UInt32[1, 2], Int32(5), Int64), (UInt64[1, 2], 5, Int128),
-                (Int128[1, 2], 5, Int128), (UInt128[1, 2], 5, Int128), ([1.0, 2.0], UInt128(5), Float64),
-                (Bool[false, true], 3, Int), (Int8[1, 2], Int8(5), Int8),
-            ), mode in (ET.Linear, ET.Periodic, ET.Reflective)
-        @test fold(LinearInterpolationDimension(t; extrapolation = mode), x)[1] isa T
+    # Same-type floating queries retain inference on the common evaluation path.
+    for T in (Float32, Float64), mode in (ET.Linear, ET.Periodic, ET.Reflective)
+        dim = LinearInterpolationDimension(T[0, 1]; extrapolation = mode)
+        @test @inferred(fold(dim, T(2.5))) isa Tuple{T, Bool}
+    end
+    # In-domain mixed queries must retain their ordering, even when promotion rounds.
+    for mode in instances(ET.T)
+        dim = ConstantInterpolationDimension(Float32[16777216, 16777220]; extrapolation = mode)
+        @test first(fold(dim, 16777219)) === 16777219
     end
 end
 

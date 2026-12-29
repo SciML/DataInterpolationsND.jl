@@ -89,30 +89,33 @@ const FixedInteger = Union{FixedSigned, SmallUnsigned, UInt128}
     fold_extrapolation(dim, t) -> (t_folded, keep_sign)
 
 Map `t` onto the grid of `dim` for `Periodic` and `Reflective` extrapolation; other modes
-and points in the grid keep the value of `t`. The result always has the type of `t`
-promoted with the coordinate type of the grid (see `coordinate_type`), so it has one type
-for every mode and coordinates stay exact on integer grids. `keep_sign` is `false` on mirrored
+and points in the grid keep `t` unchanged, preserving its order relative to the knots.
+`keep_sign` is `false` on mirrored
 copies of a reflective dimension, where odd derivatives change sign.
 """
-function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
+@inline function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
     t = signed_query(t)
-    # Every branch returns this type
+    # Widen integer coordinates together, but never round an integer query onto a
+    # floating knot. In that mixed case folding can return a different coordinate type.
     T = promote_type(typeof(t), coordinate_type(eltype(dim.t)))
+    if !(search_value(t) isa Integer && eltype(dim.t) <: AbstractFloat)
+        t = convert(T, t)
+    end
     mode = dim.extrapolation
     if !(mode == ExtrapolationType.Periodic || mode == ExtrapolationType.Reflective)
-        return convert(T, t), true
+        return t, true
     end
     t0 = first(dim.t)
     t1 = last(dim.t)
     value = search_value(t)
     if isone(length(dim.t)) || (t0 <= value <= t1)
-        return convert(T, t), true
+        return t, true
     end
     # The folded point lies in the grid, so it fits in `T`. Fixed width integers are folded
     # in their common type. Otherwise the period is computed once, as exactly as possible,
     # in the type `S` of the query (see `fold_period`), and the grid values are used as
     # they are.
-    S = promote_type(typeof(value), coordinate_type(eltype(dim.t)))
+    S = promote_type(typeof(signed_query(value)), coordinate_type(eltype(dim.t)))
     periodic = mode == ExtrapolationType.Periodic
     folded, keep_sign = if S <: FixedSigned
         fold_value(convert(S, value), convert(S, t0), convert(S, t1), periodic)
@@ -121,15 +124,24 @@ function fold_extrapolation(dim::AbstractInterpolationDimension, t::Number)
     end
     # The folded point is assembled as `(t - value) + folded` so that dual numbers keep
     # their partials (with flipped sign on mirrored copies).
-    return convert(T, keep_sign ? (t - value) + folded : (value - t) + folded), keep_sign
+    return keep_sign ? (t - value) + folded : (value - t) + folded, keep_sign
 end
 
 # Fold `value` outside `[t0, t1]` onto the grid: `r = mod(value - t0, P)` with the period
 # `P = t1 - t0` (`Periodic`) or `P = 2(t1 - t0)` (`Reflective`, mirrored if `r > t1 - t0`).
 function fold_value(value, t0, t1, periodic::Bool, period = t1 - t0)
-    periodic && return t0 + mod_offset(value, t0, period), true
+    if periodic
+        r = mod_offset(value, t0, period)
+        return r < 0 ? t1 + r : t0 + r, true
+    end
     r = mod_offset(value, t0, 2 * period)
-    return r <= period ? (t0 + r, true) : (t1 - (r - period), false)
+    if abs(r) <= period / 2
+        return t0 + abs(r), r >= 0
+    end
+    # Measure from the nearer edge: subtracting a tiny distance from a full period
+    # first would erase it, including its orientation on reflected copies.
+    r = mod_offset(value, t1, 2 * period)
+    return t1 - abs(r), r <= 0
 end
 
 # Fixed width signed integers fold exactly without a wider type: the span and the distance
@@ -161,13 +173,44 @@ function fold_value(value::T, t0::T, t1::T, periodic::Bool) where {T <: FixedSig
     end
 end
 
-# `mod(value - t0, period)`. Both operands are reduced modulo the period first, which is
+# The centered remainder of `value - t0`. Both operands are reduced first, which is
 # exact, so that the subtraction cannot round away the grid origin `t0` for queries far
 # away from the grid. The fold is exact only when the period `t1 - t0` is exactly
 # representable; otherwise its rounding error accumulates over the number of periods
 # between the query and the grid, giving an error on the scale of the float spacing at
 # the query.
-mod_offset(value, t0, period) = mod(mod(value, period) - mod(t0, period), period)
+function mod_offset(value, t0, period)
+    a, b = fold_remainder(value, period), fold_remainder(t0, period)
+    return remainder_difference(a, b, period)
+end
+
+remainder_difference(a, b, period) = rem(a - b, period, RoundNearest)
+function remainder_difference(a::AbstractFloat, b::AbstractFloat, period)
+    s = a - b
+    z = s - a
+    error = (a - (s - z)) - (b + z)
+    return rem(rem(s, period, RoundNearest) + error, period, RoundNearest)
+end
+
+fold_remainder(value, period) = rem(value, period, RoundNearest)
+fold_remainder(value::Unsigned, period::AbstractFloat) = fold_remainder(signed_query(value), period)
+
+# Reduce integer queries before converting them to floating point. Converting the
+# whole integer first can discard the very bits that determine its phase.
+function fold_remainder(value::FixedSigned, period::AbstractFloat)
+    magnitude = value < 0 ? -unsigned(value) : unsigned(value)
+    r = zero(period)
+    for shift in reverse(0:16:(8sizeof(value) - 1))
+        chunk = (magnitude >> shift) & 0xffff
+        a = rem(ldexp(r, 16), period, RoundNearest)
+        b = rem(typeof(period)(chunk), period, RoundNearest)
+        s = a + b
+        z = s - a
+        error = (a - (s - z)) + (b - z)
+        r = rem(rem(s, period, RoundNearest) + error, period, RoundNearest)
+    end
+    return value < 0 ? -r : r
+end
 
 # Coordinate type of a grid element type. Unsigned grids use a wider signed type, so that
 # differences with queries below the grid cannot wrap around; other types are unchanged
@@ -226,7 +269,7 @@ signed_query(x::SmallUnsigned) = signed(widen(x))
 signed_query(x::UInt128) = Int128(x)
 signed_query(x) = x
 
-function fold_extrapolation(
+@inline function fold_extrapolation(
         interp_dims::NTuple{N_in, AbstractInterpolationDimension},
         t::Tuple{Vararg{Number, N_in}}
     ) where {N_in}
@@ -250,7 +293,7 @@ negate!!(out::Number) = -out
 negate!!(out::AbstractArray) = (out .= .-out)
 
 # `ExtrapolationType.None`: throw for query points outside the grid.
-function check_extrapolation(
+@inline function check_extrapolation(
         interp_dims::NTuple{N_in, AbstractInterpolationDimension},
         t::Tuple{Vararg{Number, N_in}}
     ) where {N_in}
@@ -258,7 +301,7 @@ function check_extrapolation(
     return nothing
 end
 
-function check_extrapolation(dim::AbstractInterpolationDimension, t::Number, i::Int)
+@inline function check_extrapolation(dim::AbstractInterpolationDimension, t::Number, i::Int)
     dim.extrapolation == ExtrapolationType.None || return nothing
     value = search_value(t)
     value < first(dim.t) && throw(ExtrapolationError(i, true))
@@ -277,7 +320,8 @@ end
 
 function check_extrapolation_eval(dim::AbstractInterpolationDimension, i::Int)
     (dim.extrapolation == ExtrapolationType.None && !isempty(dim.t_eval)) || return nothing
-    minimum(dim.t_eval) < minimum(dim.t) && throw(ExtrapolationError(i, true))
-    maximum(dim.t_eval) > maximum(dim.t) && throw(ExtrapolationError(i, false))
+    lo, hi = minimum(dim.t), maximum(dim.t)
+    any(x -> x < lo, dim.t_eval) && throw(ExtrapolationError(i, true))
+    any(x -> x > hi, dim.t_eval) && throw(ExtrapolationError(i, false))
     return nothing
 end
