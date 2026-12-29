@@ -102,3 +102,17 @@ out = zeros(100, 100, 1)
 eval_grid!(out, itp)
 heatmap(out[:, :, 1])
 ```
+
+## Linear extrapolation in a corner
+
+The per-axis linear rules compose as a tensor product, including the mixed partial term.
+
+```@example tutorial
+mode = ExtrapolationType.Linear
+spline = NDInterpolation(
+    [sin(i) + cos(j) + 0.1i * j for i in 1:5, j in 1:5],
+    ntuple(_ -> BSplineInterpolationDimension([0.0, 0.5, 1.0], 3; extrapolation = mode), 2)
+)
+∂(orders) = spline((1.0, 1.0); derivative_orders = orders)
+spline(1.5, 1.25) ≈ ∂((0, 0)) + ∂((1, 0)) * 0.5 + ∂((0, 1)) * 0.25 + ∂((1, 1)) * 0.5 * 0.25
+```

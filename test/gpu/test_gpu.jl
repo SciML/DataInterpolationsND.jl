@@ -26,6 +26,15 @@ function load_array_type(backend; required)
         return nothing
     end
     mod = Base.require(Main, Symbol(backend.package))
+    if backend.package == "JLArrays"
+        # JLArrays executes kernels synchronously. Older releases do not provide
+        # KernelAbstractions' synchronization method for their backend.
+        array = Base.invokelatest(getproperty(mod, backend.array_type), [0.0])
+        backend_type = typeof(Base.invokelatest(KernelAbstractions.get_backend, array))
+        if !hasmethod(KernelAbstractions.synchronize, Tuple{backend_type})
+            @eval KernelAbstractions.synchronize(::$backend_type) = nothing
+        end
+    end
     if !(isnothing(backend.functional) || Base.invokelatest(getproperty(mod, backend.functional)))
         required && error("GPU_BACKEND=$(backend.package) is not functional")
         return nothing
@@ -61,7 +70,14 @@ function matches_cpu(out_gpu, out_cpu)
     isequal(isnan.(out_gpu), isnan.(out_cpu)) || return false
     finite = .!isnan.(out_cpu)
     return maximum(abs, out_gpu[finite] - out_cpu[finite]; init = 0.0) ≤
-        64 * eps(max(1.0, maximum(abs, out_cpu[finite]; init = 0.0)))
+        64 * eps(maximum(abs, out_cpu[finite]; init = 0.0))
+end
+
+@testset "CPU comparison scale" begin
+    @test matches_cpu([0.5], [0.5])
+    @test !matches_cpu([0.5 + 96eps(0.5)], [0.5])
+    @test matches_cpu([NaN], [NaN])
+    @test matches_cpu([0.0], [0.0])
 end
 
 # Values plus partial derivatives of order 1, mixed order 2 (order 2 in 1D) and order 3
@@ -287,6 +303,17 @@ else
             @test_throws ExtrapolationError(1, true) eval_unstructured(below)
             above = NDInterpolation(u, dims(AT, [1.5, 0.25]))
             @test_throws ExtrapolationError(1, false) eval_grid(above)
+            for xs in ([NaN, 2.0], [2.0, NaN], [NaN, -1.0], [-1.0, NaN])
+                invalid = NDInterpolation(u, dims(AT, xs))
+                error = ExtrapolationError(1, any(<(0), xs))
+                @test_throws error eval_grid(invalid)
+                @test_throws error eval_unstructured(invalid)
+                for (evaluate!, shape) in ((eval_grid!, (2, 2)), (eval_unstructured!, (2,)))
+                    out = AT(fill(123.0, shape))
+                    @test_throws error evaluate!(out, invalid)
+                    @test Array(out) == fill(123.0, shape)
+                end
+            end
         end
     end
 end

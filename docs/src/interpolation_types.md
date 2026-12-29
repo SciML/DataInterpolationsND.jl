@@ -88,15 +88,8 @@ f(x) = f(x_b) + \partial_i f(x_b)\,\Delta_i + \partial_j f(x_b)\,\Delta_j
 \qquad \Delta_k = x_k - x_{b,k}.
 ```
 
-```@example tutorial
-mode = ExtrapolationType.Linear
-spline = NDInterpolation(
-    [sin(i) + cos(j) + 0.1i * j for i in 1:5, j in 1:5],
-    ntuple(_ -> BSplineInterpolationDimension([0.0, 0.5, 1.0], 3; extrapolation = mode), 2)
-)
-∂(orders) = spline((1.0, 1.0); derivative_orders = orders)
-spline(1.5, 1.25) ≈ ∂((0, 0)) + ∂((1, 0)) * 0.5 + ∂((0, 1)) * 0.25 + ∂((1, 1)) * 0.5 * 0.25
-```
+See [Linear extrapolation in a corner](@ref) for a runnable example.
+
 
 ## Constant Interpolation
 
