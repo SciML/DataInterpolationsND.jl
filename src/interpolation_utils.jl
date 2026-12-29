@@ -1,5 +1,3 @@
-trivial_range(i::Integer) = i:i
-
 Base.length(itp_dim::AbstractInterpolationDimension) = length(itp_dim.t)
 
 function validate_derivative_orders(
@@ -67,14 +65,6 @@ end
 
 function validate_cache(cache, interp_dims::Tuple, ::AbstractArray)
     return @error("Interpolation dimension type $(eltype(interp_dims)) is not compatible with global cache type $(typeof(cache)).")
-end
-
-function get_ts(
-        interp_dims::NTuple{
-            N_in, AbstractInterpolationDimension,
-        }
-    ) where {N_in}
-    return ntuple(i -> interp_dims[i].t, N_in)
 end
 
 function get_output_size(interp::NDInterpolation{N_in}) where {N_in}
