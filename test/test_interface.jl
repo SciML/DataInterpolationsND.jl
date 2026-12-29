@@ -318,3 +318,24 @@ end
         @test all(row -> isapprox(row[1]^2 + row[2]^2, 1.0; atol = 1.0e-10), eachrow(result))
     end
 end
+
+@testset "Field-based reconstruction refreshes extrapolation flags" begin
+    for source in instances(ExtrapolationType.T)
+        itp = NDInterpolation([1.0, 3.0], LinearInterpolationDimension([0.0, 1.0]; extrapolation = source))
+        doubled = @inferred NDInterpolation(2itp.u, itp.interp_dims, itp.cache, itp.extrapolation_flags)
+        @test doubled(0.25) == 2itp(0.25)
+        @test doubled.extrapolation_flags == itp.extrapolation_flags
+        for target in instances(ExtrapolationType.T)
+            dims = (LinearInterpolationDimension([0.0, 1.0]; extrapolation = target),)
+            rebuilt = @inferred NDInterpolation(itp.u, dims, itp.cache, itp.extrapolation_flags)
+            fresh = NDInterpolation(itp.u, dims)
+            @test rebuilt.extrapolation_flags == fresh.extrapolation_flags
+            @test rebuilt(0.25) == fresh(0.25)
+            if target == ExtrapolationType.None
+                @test_throws DataInterpolationsND.ExtrapolationError rebuilt(1.25)
+            else
+                @test rebuilt(1.25) == fresh(1.25)
+            end
+        end
+    end
+end

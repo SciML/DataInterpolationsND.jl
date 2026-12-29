@@ -54,6 +54,10 @@ struct NDInterpolation{
     end
 end
 
+# Field-based reconstruction must derive flags from the replacement dimensions,
+# rather than reuse the cached bits supplied by ConstructionBase and lens libraries.
+NDInterpolation(u, interp_dims, cache, ::UInt8) = NDInterpolation(u, interp_dims, cache)
+
 # Constructor with optional global cache
 function NDInterpolation(u, interp_dims; cache = EmptyCache())
     return NDInterpolation(u, interp_dims, cache)
