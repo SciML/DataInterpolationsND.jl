@@ -78,34 +78,22 @@ function make_zero!!(v::T) where {T <: AbstractArray}
     return v
 end
 
-output_type(interp::NDInterpolation, ::Type{T}) where {T} =
-    promote_type(eltype(interp.u), T)
+output_type(interp::NDInterpolation, t::Tuple) = promote_type(eltype(interp.u), map(typeof, t)...)
 
-linear_output_type(::Type{T}, ::Type{U}) where {T <: Integer, U <: Array} = Rational{BigInt}
-linear_output_type(::Type{T}, ::Type{U}) where {T <: Integer, U} = typeof(inv(one(T)))
+concrete_eltype(a) = isconcretetype(eltype(a)) ? eltype(a) : Union{}
 
-function output_type(
-        interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}, ::Type{T_query}
-    ) where {N_in, N_out, T_query}
-    knot_types = map(dim -> eltype(dim.t), interp.interp_dims)
-    T = promote_type(eltype(interp.u), map(T -> isconcretetype(T) ? T : Union{}, knot_types)..., T_query)
-    return T <: Integer ? linear_output_type(T, typeof(interp.u)) : T
-end
+linear_coordinate_type(dim, ::Nothing) = promote_type(concrete_eltype(dim.t), concrete_eltype(dim.t_eval))
 
-function output_type(interp::NDInterpolation, t::Tuple)
-    return output_type(interp, promote_type(map(typeof, t)...))
+function linear_coordinate_type(dim, t)
+    isconcretetype(eltype(dim.t)) && return promote_type(typeof(t), eltype(dim.t))
+    i = get_idx(dim, t)
+    return promote_type(typeof(t), typeof(dim.t[i]), typeof(dim.t[i + !isone(length(dim.t))]))
 end
 
 function output_type(interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}, t::Tuple) where {N_in, N_out}
-    knot_types = map(dim -> eltype(dim.t), interp.interp_dims)
-    if all(isconcretetype, knot_types)
-        return output_type(interp, promote_type(map(typeof, t)...))
-    end
-    idx = get_idx(interp.interp_dims, t)
-    left = ntuple(i -> interp.interp_dims[i].t[idx[i]], N_in)
-    right = ntuple(i -> interp.interp_dims[i].t[idx[i] + !isone(length(interp.interp_dims[i].t))], N_in)
-    T = promote_type(eltype(interp.u), map(typeof, t)..., map(typeof, left)..., map(typeof, right)...)
-    return T <: Integer ? linear_output_type(T, typeof(interp.u)) : T
+    T = promote_type(eltype(interp.u), map(linear_coordinate_type, interp.interp_dims, t)...)
+    T <: Integer || return T
+    return interp.u isa Array ? Rational{BigInt} : typeof(inv(one(T)))
 end
 
 function make_out(
@@ -119,8 +107,7 @@ function make_out(
         interp::NDInterpolation{N_in},
         t::NTuple{N_in, >:Number}
     ) where {N_in}
-    T = output_type(interp, t)
-    return similar(interp.u, T, get_output_size(interp))
+    return similar(interp.u, output_type(interp, t), get_output_size(interp))
 end
 
 get_left(::AbstractInterpolationDimension) = false

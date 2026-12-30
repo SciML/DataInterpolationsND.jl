@@ -1,20 +1,11 @@
 batch_output_type(interp::NDInterpolation) = eltype(interp.u)
 
-function batch_output_type(
-        interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}
-    ) where {N_in, N_out}
-    query_types = map(dim -> eltype(dim.t_eval), interp.interp_dims)
-    return output_type(interp, promote_type(map(T -> isconcretetype(T) ? T : Union{}, query_types)...))
-end
+batch_output_type(interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}) where {N_in, N_out} =
+    output_type(interp, ntuple(_ -> nothing, N_in))
 
-function batch_output_type(
-        interp::NDInterpolation{N_in, N_out, <:BSplineInterpolationDimension}
-    ) where {N_in, N_out}
+function batch_output_type(interp::NDInterpolation{N_in, N_out, <:BSplineInterpolationDimension}) where {N_in, N_out}
     T = promote_type(eltype(interp.u), map(dim -> eltype(dim.basis_function_eval), interp.interp_dims)...)
-    if interp.cache isa NURBSWeights
-        return promote_type(T, eltype(interp.cache.weights))
-    end
-    return T
+    return interp.cache isa NURBSWeights ? promote_type(T, eltype(interp.cache.weights)) : T
 end
 
 """
