@@ -307,17 +307,17 @@ end
     @test eval_grid!(zeros(Float16, 1, 2), itp16) == Float16[0.5 1.0]
     @test eval_unstructured!(zeros(Float16, 1, 2), itp16) == Float16[0.5 1.0]
 
-    rational_dim = LinearInterpolationDimension([0//1, 1//2]; t_eval = [1//4])
+    rational_dim = LinearInterpolationDimension([0 // 1, 1 // 2]; t_eval = [1 // 4])
     rational_itp = NDInterpolation([0 0; 2 4], rational_dim)
-    @test rational_itp(zeros(Int, 2), 1//4) == [1, 2]
+    @test rational_itp(zeros(Int, 2), 1 // 4) == [1, 2]
     @test eval_grid!(zeros(Int, 1, 2), rational_itp) == [1 2]
     @test eval_unstructured!(zeros(Int, 1, 2), rational_itp) == [1 2]
 
     n = big(1_700_000_000_000_000_001)
     big_itp = NDInterpolation([n, n + 1], LinearInterpolationDimension([0, 11]; t_eval = [1]))
-    @test big_itp(1) == n + 1//11
-    @test eval_grid(big_itp) == [n + 1//11]
-    @test eval_unstructured(big_itp) == [n + 1//11]
+    @test big_itp(1) == n + 1 // 11
+    @test eval_grid(big_itp) == [n + 1 // 11]
+    @test eval_unstructured(big_itp) == [n + 1 // 11]
 end
 
 @testset "eval_unstructured Multi-Dimensional BSpline" begin
