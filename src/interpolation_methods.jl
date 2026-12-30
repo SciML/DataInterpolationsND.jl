@@ -1,3 +1,6 @@
+linear_weight(::Type{T}, t_vol) where {T <: Rational} = inv(T(t_vol))
+linear_weight(::Type, t_vol) = inv(t_vol)
+
 function _interpolate!(
         out,
         A::NDInterpolation{N_in, N_out, ID},
@@ -26,7 +29,7 @@ function _interpolate!(
     # Loop over the corners of the (hyper)rectangle `t` is in
     for I in Iterators.product(ntuple(i -> (false, true), N_in)...)
         any(i -> single[i] && I[i], 1:N_in) && continue
-        c = isone(t_vol) ? one(eltype(out)) : inv(eltype(out)(t_vol))
+        c = isone(t_vol) ? one(eltype(out)) : linear_weight(eltype(out), t_vol)
         for (t_, right_point, d, t₁, t₂, s) in zip(
                 t_eval, I, derivative_orders, tᵢ, tᵢ₊₁, single
             )

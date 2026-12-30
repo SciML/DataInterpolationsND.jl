@@ -81,12 +81,15 @@ end
 output_type(interp::NDInterpolation, ::Type{T}) where {T} =
     promote_type(eltype(interp.u), T)
 
+linear_output_type(::Type{T}, ::Type{U}) where {T <: Integer, U <: Array} = Rational{BigInt}
+linear_output_type(::Type{T}, ::Type{U}) where {T <: Integer, U} = typeof(inv(one(T)))
+
 function output_type(
         interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}, ::Type{T_query}
     ) where {N_in, N_out, T_query}
     knot_types = map(dim -> eltype(dim.t), interp.interp_dims)
     T = promote_type(eltype(interp.u), map(T -> isconcretetype(T) ? T : Union{}, knot_types)..., T_query)
-    return T <: Integer ? Rational{T} : T
+    return T <: Integer ? linear_output_type(T, typeof(interp.u)) : T
 end
 
 function output_type(interp::NDInterpolation, t::Tuple)
@@ -102,7 +105,7 @@ function output_type(interp::NDInterpolation{N_in, N_out, <:LinearInterpolationD
     left = ntuple(i -> interp.interp_dims[i].t[idx[i]], N_in)
     right = ntuple(i -> interp.interp_dims[i].t[idx[i] + !isone(length(interp.interp_dims[i].t))], N_in)
     T = promote_type(eltype(interp.u), map(typeof, t)..., map(typeof, left)..., map(typeof, right)...)
-    return T <: Integer ? Rational{T} : T
+    return T <: Integer ? linear_output_type(T, typeof(interp.u)) : T
 end
 
 function make_out(
