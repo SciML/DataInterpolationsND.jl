@@ -78,20 +78,36 @@ function make_zero!!(v::T) where {T <: AbstractArray}
     return v
 end
 
+output_type(interp::NDInterpolation, t::Tuple) = promote_type(eltype(interp.u), map(typeof, t)...)
+
+concrete_eltype(a) = isconcretetype(eltype(a)) ? eltype(a) : Union{}
+
+linear_coordinate_type(dim, ::Nothing) = promote_type(concrete_eltype(dim.t), concrete_eltype(dim.t_eval))
+
+function linear_coordinate_type(dim, t)
+    isconcretetype(eltype(dim.t)) && return promote_type(typeof(t), eltype(dim.t))
+    i = get_idx(dim, t)
+    return promote_type(typeof(t), typeof(dim.t[i]), typeof(dim.t[i + !isone(length(dim.t))]))
+end
+
+function output_type(interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}, t::Tuple) where {N_in, N_out}
+    T = promote_type(eltype(interp.u), map(linear_coordinate_type, interp.interp_dims, t)...)
+    T <: Integer || return T
+    return interp.u isa Array ? Rational{BigInt} : typeof(inv(one(T)))
+end
+
 function make_out(
         interp::NDInterpolation{N_in, 0},
         t::NTuple{N_in, >:Number}
     ) where {N_in}
-    return zero(promote_type(eltype(interp.u), map(typeof, t)...))
+    return zero(output_type(interp, t))
 end
 
 function make_out(
         interp::NDInterpolation{N_in},
         t::NTuple{N_in, >:Number}
     ) where {N_in}
-    return similar(
-        interp.u, promote_type(eltype(interp.u), map(eltype, t)...), get_output_size(interp)
-    )
+    return similar(interp.u, output_type(interp, t), get_output_size(interp))
 end
 
 get_left(::AbstractInterpolationDimension) = false

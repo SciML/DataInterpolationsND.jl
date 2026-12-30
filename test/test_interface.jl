@@ -1,5 +1,6 @@
 using DataInterpolationsND
 using Adapt
+using ForwardDiff
 using Test
 
 struct CopyVectorAdapter end
@@ -212,6 +213,111 @@ end
         result = itp((Float32(1.5), Float32(2.5)))
         @test result isa Float64  # Promoted to Float64 due to u
     end
+end
+
+@testset "Batch output type promotion" begin
+    @testset "$evaluate" for evaluate in (eval_grid, eval_unstructured)
+        @testset "Linear with Float32 coordinates" begin
+            dim = LinearInterpolationDimension(Float32[0, 2]; t_eval = Float32[1])
+            scalar_itp = NDInterpolation([0, 1], dim)
+            vector_itp = NDInterpolation([0 1; 1 2], dim)
+            scalar_result = @inferred evaluate(scalar_itp)
+            @test scalar_result isa Vector{Float32}
+            @test scalar_result == Float32[0.5]
+            result = @inferred evaluate(vector_itp)
+            @test result isa Matrix{Float32}
+            @test result == Float32[0.5 1.5]
+        end
+
+        @testset "Linear with integer coordinates" begin
+            dim = LinearInterpolationDimension([0, 4]; t_eval = [1])
+            itp = NDInterpolation([0, 2], dim)
+            @test evaluate(itp) == [0.5]
+            @test evaluate(itp; derivative_orders = (1,)) == [0.5]
+        end
+
+        @testset "B-spline with integer coordinates" begin
+            dim = BSplineInterpolationDimension([0, 4], 1; t_eval = [1])
+            itp = NDInterpolation([0, 2], dim)
+            @test evaluate(itp) == [0.5]
+        end
+
+        @testset "NURBS with wider weights" begin
+            dim = BSplineInterpolationDimension(Float32[0, 2], 1; t_eval = Float32[1])
+            itp = NDInterpolation([0 1; 2 3], dim; cache = NURBSWeights([1.0, 3.0]))
+            result = @inferred evaluate(itp)
+            @test result isa Matrix{Float64}
+            @test result == [1.5 2.5]
+        end
+
+        @testset "Constant interpolation" begin
+            dim = ConstantInterpolationDimension([0, 2]; t_eval = Float32[1])
+            itp = NDInterpolation([1, 2], dim)
+            result = @inferred evaluate(itp)
+            @test result isa Vector{Int}
+            @test result == [1]
+        end
+    end
+end
+
+@testset "Linear exact integer and abstract coordinates" begin
+    n = Int64(1_700_000_000_000_000_001)
+    itp = NDInterpolation([n, n + 1], LinearInterpolationDimension([0, 1]; t_eval = [0]))
+    @test itp(0) == n
+    @test itp(0; derivative_orders = (1,)) == 1
+    for evaluate in (eval_grid, eval_unstructured)
+        @test evaluate(itp) == [n]
+        @test evaluate(itp; derivative_orders = (1,)) == [1]
+    end
+    out = zeros(Int64, 1)
+    @test eval_grid!(out, itp) == [n]
+    singleton = NDInterpolation([n], LinearInterpolationDimension([0]; t_eval = [0]))
+    @test singleton(0) == n
+    @test eval_grid(singleton) == [n]
+    union_knots = NDInterpolation([0, 2], LinearInterpolationDimension(Union{Int32, Int64}[0, 4]))
+    @test union_knots(1) == 0.5
+
+    for knots in (Real[0.0, 4.0], Float64[0.0, 4.0])
+        for points in ([1.0], Real[1.0])
+            affine = NDInterpolation([0.0, 2.0], LinearInterpolationDimension(knots; t_eval = points))
+            @test affine(1.0) == 0.5
+            @test ForwardDiff.derivative(affine, 1.0) == 0.5
+            for evaluate in (eval_grid, eval_unstructured)
+                result = evaluate(affine)
+                @test result == [0.5]
+                @test eltype(result) === Float64
+            end
+        end
+    end
+end
+
+@testset "Linear interpolation numeric edge cases" begin
+    A = Int32(100_003)
+    S = Int32(100_000)
+    itp32 = NDInterpolation(
+        Int32[A, A + S], LinearInterpolationDimension(Int32[0, S]; t_eval = Int32[1])
+    )
+    @test itp32(Int32(1)) == 100_004
+    @test eval_grid(itp32) == [100_004]
+    @test eval_unstructured(itp32) == [100_004]
+
+    dim = LinearInterpolationDimension([0.0, 65536.0]; t_eval = [32768.0])
+    itp16 = NDInterpolation(Float16[0 0; 1 2], dim)
+    @test itp16(zeros(Float16, 2), 32768.0) == Float16[0.5, 1.0]
+    @test eval_grid!(zeros(Float16, 1, 2), itp16) == Float16[0.5 1.0]
+    @test eval_unstructured!(zeros(Float16, 1, 2), itp16) == Float16[0.5 1.0]
+
+    rational_dim = LinearInterpolationDimension([0 // 1, 1 // 2]; t_eval = [1 // 4])
+    rational_itp = NDInterpolation([0 0; 2 4], rational_dim)
+    @test rational_itp(zeros(Int, 2), 1 // 4) == [1, 2]
+    @test eval_grid!(zeros(Int, 1, 2), rational_itp) == [1 2]
+    @test eval_unstructured!(zeros(Int, 1, 2), rational_itp) == [1 2]
+
+    n = big(1_700_000_000_000_000_001)
+    big_itp = NDInterpolation([n, n + 1], LinearInterpolationDimension([0, 11]; t_eval = [1]))
+    @test big_itp(1) == n + 1 // 11
+    @test eval_grid(big_itp) == [n + 1 // 11]
+    @test eval_unstructured(big_itp) == [n + 1 // 11]
 end
 
 @testset "eval_unstructured Multi-Dimensional BSpline" begin

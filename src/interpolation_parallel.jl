@@ -1,3 +1,13 @@
+batch_output_type(interp::NDInterpolation) = eltype(interp.u)
+
+batch_output_type(interp::NDInterpolation{N_in, N_out, <:LinearInterpolationDimension}) where {N_in, N_out} =
+    output_type(interp, ntuple(_ -> nothing, N_in))
+
+function batch_output_type(interp::NDInterpolation{N_in, N_out, <:BSplineInterpolationDimension}) where {N_in, N_out}
+    T = promote_type(eltype(interp.u), map(dim -> eltype(dim.basis_function_eval), interp.interp_dims)...)
+    return interp.cache isa NURBSWeights ? promote_type(T, eltype(interp.cache.weights)) : T
+end
+
 """
     function eval_unstructured(
         interp::NDInterpolation{N_in};
@@ -13,7 +23,7 @@ length for each interpolation dimension and the interpolation is evaluated at th
 """
 function eval_unstructured(interp::NDInterpolation; kwargs...)
     n_points = length(first(interp.interp_dims).t_eval)
-    out = similar(interp.u, (n_points, get_output_size(interp)...))
+    out = similar(interp.u, batch_output_type(interp), (n_points, get_output_size(interp)...))
     return eval_unstructured!(out, interp; kwargs...)
 end
 
@@ -57,7 +67,7 @@ out of place.
 """
 function eval_grid(interp::NDInterpolation{N_in}; kwargs...) where {N_in}
     grid_size = map(itp_dim -> length(itp_dim.t_eval), interp.interp_dims)
-    out = similar(interp.u, (grid_size..., get_output_size(interp)...))
+    out = similar(interp.u, batch_output_type(interp), (grid_size..., get_output_size(interp)...))
     return eval_grid!(out, interp; kwargs...)
 end
 
